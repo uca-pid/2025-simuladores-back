@@ -198,6 +198,22 @@ describe("ExamAttemptRoute", () => {
       expect(res.statusCode).toBe(200);
       expect(res.body.estado).toBe("en_progreso");
       expect(prismaMock.examAttempt.updateMany).not.toHaveBeenCalled();
+      expect(res.body.finAt).toBeNull(); // ventana sin tiempo
+    });
+
+    it("devuelve finAt con los minutos extra del alumno", async () => {
+      const inicio = new Date(Date.now() - 10 * 60 * 1000);
+      const ventana = { id: 7, estado: "en_curso", activa: true, sinTiempo: false, fechaInicio: inicio, duracion: 60 };
+      prismaMock.examAttempt.findUnique.mockResolvedValue(intentoEnCurso(ventana));
+      prismaMock.examTimeExtension = {
+        findMany: jest.fn().mockResolvedValue([{ attemptId: 5, minutos: 15 }]),
+      };
+
+      const res = await request(app).get("/exam-attempts/5/status");
+
+      expect(res.statusCode).toBe(200);
+      expect(new Date(res.body.finAt).getTime()).toBe(inicio.getTime() + 75 * 60 * 1000);
+      expect(res.body).toHaveProperty("serverNow");
     });
   });
 });

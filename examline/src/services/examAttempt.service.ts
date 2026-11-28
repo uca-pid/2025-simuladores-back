@@ -872,7 +872,14 @@ export async function getAttemptStatus(
       currentPartIndex: attempt.currentPartIndex,
       examenCerrado: attempt.examWindow ? !isWindowOpenForAttempts(attempt.examWindow, minutosExtra) : false,
       siguienteParteHabilitada: hayParteSiguiente && (!attempt.examWindow || isNextPartUnlocked(attempt.examWindow, attempt, nextIndex)),
-      modoAvanceParte: attempt.examWindow?.modoAvanceParte ?? 'libre'
+      modoAvanceParte: attempt.examWindow?.modoAvanceParte ?? 'libre',
+      // Fin del examen para este alumno (horario + sus minutos extra), para que
+      // el front muestre el tiempo restante. null en ventanas sin tiempo.
+      // serverNow permite al front corregir la diferencia con su reloj.
+      finAt: attempt.examWindow && !attempt.examWindow.sinTiempo && attempt.examWindow.fechaInicio && attempt.examWindow.duracion
+        ? finConExtension(attempt.examWindow, minutosExtra).toISOString()
+        : null,
+      serverNow: new Date().toISOString()
     }
   };
 }
