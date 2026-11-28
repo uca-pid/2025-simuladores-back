@@ -200,13 +200,31 @@ router.post('/login', loginRateLimit, async (req, res) => {
         return res.status(401).json({ error: 'Usuario no autenticado' });
       }
 
-      // Generate a new token with the same user data
-      const newToken = refreshToken(req.user);
+      // Releer el usuario desde la base en vez de reusar el payload decodificado
+      // del JWT viejo (que trae exp/iat/iss y, si un usuario fue borrado o
+      // cambió de rol, datos desactualizados).
+      const user = await prisma.user.findUnique({
+        where: { id: req.user.userId },
+        select: { id: true, nombre: true, email: true, rol: true },
+      });
+
+      if (!user) {
+        return res.status(401).json({ error: 'Usuario no encontrado' });
+      }
+
+      const tokenPayload = {
+        userId: user.id,
+        email: user.email,
+        nombre: user.nombre,
+        rol: user.rol,
+      };
+
+      const newToken = refreshToken(tokenPayload);
 
       res.json({
         message: 'Token renovado exitosamente',
         token: newToken,
-        user: req.user,
+        user: tokenPayload,
       });
     } catch (error) {
       console.error('Error al renovar token:', error);

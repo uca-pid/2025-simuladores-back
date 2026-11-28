@@ -42,9 +42,15 @@ export const verifyToken = (token: string): JWTPayload | null => {
   }
 };
 
-export const refreshToken = (payload: JWTPayload): string => {
-  // Create a new token with the same payload but fresh expiry
-  return generateToken(payload);
+export const refreshToken = ({ userId, email, nombre, rol }: JWTPayload): string => {
+  // Firmar solo los campos propios del usuario, nunca el payload tal cual.
+  // req.user viene de verifyToken() y ya trae exp/iat/iss; jsonwebtoken
+  // rechaza firmar un payload que ya tiene "exp" junto con la opción
+  // expiresIn ("Bad 'options.expiresIn' option the payload already has an
+  // 'exp' property"), lo que hacía que este endpoint devolviera 500 siempre.
+  // Desestructurar acá filtra esos campos aunque alguien vuelva a pasar el
+  // payload decodificado completo.
+  return generateToken({ userId, email, nombre, rol });
 };
 
 /**
