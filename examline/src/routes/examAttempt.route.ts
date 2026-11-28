@@ -6,8 +6,6 @@ import { authenticateToken, requireRole } from "../middleware/auth.ts";
 import {
   validateAttemptStart,
   findOrCreateAttempt,
-  prepareProgrammingFinishData,
-  prepareMultipleChoiceFinishData,
   getExamFilesForResults,
   getExamFilesForProfessorView,
   advancePart,
@@ -120,133 +118,10 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
     }
   });
 
-  // PUT /exam-attempts/:attemptId/save-code - Guardar código de programación
-  router.put("/:attemptId/save-code", authenticateToken, requireRole(['student']), async (req, res) => {
-    const attemptId = parseInt(req.params.attemptId);
-    const userId = req.user!.userId;
-    const { codigoProgramacion } = req.body;
-
-    if (isNaN(attemptId)) {
-      return res.status(400).json({ error: "ID de intento inválido" });
-    }
-
-    try {
-      // Verificar que el intento pertenece al usuario
-      const attempt = await prisma.examAttempt.findUnique({
-        where: { id: attemptId },
-        include: { exam: { include: { partes: true } } }
-      });
-
-      if (!attempt) {
-        return res.status(404).json({ error: "Intento no encontrado" });
-      }
-
-      if (attempt.userId !== userId) {
-        return res.status(403).json({ error: "No autorizado" });
-      }
-
-      if (attempt.estado !== "en_progreso") {
-        return res.status(400).json({ error: "El intento ya fue finalizado" });
-      }
-
-      // Verificar que el examen tiene al menos una parte de programación
-      if (!attempt.exam.partes.some(p => p.tipo === 'programming')) {
-        return res.status(400).json({ error: "Esta ruta es solo para exámenes de programación" });
-      }
-
-      // Guardar código
-      const updatedAttempt = await prisma.examAttempt.update({
-        where: { id: attemptId },
-        data: {
-          codigoProgramacion: codigoProgramacion
-        }
-      });
-
-      res.json({ message: "Código guardado exitosamente", attempt: updatedAttempt });
-    } catch (error) {
-      console.error('Error saving code:', error);
-      res.status(500).json({ error: "Error guardando código" });
-    }
-  });
-
-  // PUT /exam-attempts/:attemptId/finish - Finalizar intento
-  router.put("/:attemptId/finish", authenticateToken, requireRole(['student']), async (req, res) => {
-    const attemptId = parseInt(req.params.attemptId);
-    const userId = req.user!.userId;
-    const { respuestas, codigoProgramacion } = req.body;
-
-    if (isNaN(attemptId)) {
-      return res.status(400).json({ error: "ID de intento inválido" });
-    }
-
-    try {
-      // Verificar que el intento pertenece al usuario
-      const attempt = await prisma.examAttempt.findUnique({
-        where: { id: attemptId },
-        include: { exam: { include: { partes: true } } }
-      });
-
-      if (!attempt) {
-        return res.status(404).json({ error: "Intento no encontrado" });
-      }
-
-      if (attempt.userId !== userId) {
-        return res.status(403).json({ error: "No autorizado" });
-      }
-
-      if (attempt.estado !== "en_progreso") {
-        return res.status(400).json({ error: "El intento ya fue finalizado" });
-      }
-
-      // Ruta legacy (mantenida por compatibilidad con exámenes de una sola parte,
-      // que fueron creados/migrados con una única ExamPart). Los exámenes de
-      // varias partes deben usar /advance-part y /continue-part.
-      const primeraParte = attempt.exam.partes.find(p => p.orden === 1) || attempt.exam.partes[0];
-      if (!primeraParte) {
-        return res.status(400).json({ error: "El examen no tiene partes configuradas" });
-      }
-
-      // Preparar datos de actualización
-      const updateData: any = {
-        finishedAt: new Date(),
-        estado: "finalizado"
-      };
-
-      // Agregar datos específicos según el tipo de la parte
-      if (primeraParte.tipo === 'programming') {
-        const result = await prepareProgrammingFinishData(prisma, {
-          examId: attempt.examId,
-          userId,
-          partId: primeraParte.id
-        });
-
-        if (result.error) {
-          return res.status(result.error.status).json({ error: result.error.error });
-        }
-
-        Object.assign(updateData, result.updateData);
-      } else if (primeraParte.tipo === 'multiple_choice') {
-        const mcData = await prepareMultipleChoiceFinishData(prisma, attemptId, primeraParte.id, respuestas);
-        Object.assign(updateData, mcData);
-      }
-
-      // Finalizar intento
-      const updatedAttempt = await prisma.examAttempt.update({
-        where: { id: attemptId },
-        data: updateData
-      });
-
-      res.json(updatedAttempt);
-    } catch (error) {
-      console.error('Error finishing exam attempt:', error);
-      res.status(500).json({ error: "Error finalizando intento de examen" });
-    }
-  });
-
   // POST /exam-attempts/:attemptId/advance-part - Cierra la parte en curso y avanza
   // (o finaliza el intento si era la última parte). El body lleva las respuestas
   // (multiple choice) de la parte en curso; para programación se usa el archivo
-  // guardado vía /exam-files (igual que el flujo legacy de finish).
+  // guardado vía /exam-files.
   router.post("/:attemptId/advance-part", authenticateToken, requireRole(['student']), async (req, res) => {
     const attemptId = parseInt(req.params.attemptId);
     const userId = req.user!.userId;

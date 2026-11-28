@@ -115,32 +115,15 @@ describe("ExamAttemptRoute", () => {
     });
   });
 
-  describe("PUT /exam-attempts/:attemptId/save-code", () => {
-    it("should save code for programming exam", async () => {
-      prismaMock.examAttempt.findUnique.mockResolvedValue({
-        id: 1,
-        userId: 1,
-        estado: "en_progreso",
-        exam: { partes: [{ tipo: "programming" }] },
-      });
-      prismaMock.examAttempt.update.mockResolvedValue({ id: 1, codigoProgramacion: "print('ok')" });
-
-      const res = await request(app)
-        .put("/exam-attempts/1/save-code")
-        .send({ codigoProgramacion: "print('ok')" });
-
-      expect(res.statusCode).toBe(200);
-      expect(res.body).toHaveProperty("message", "Código guardado exitosamente");
-    });
-
-    it("should return 404 if attempt not found", async () => {
-      prismaMock.examAttempt.findUnique.mockResolvedValue(null);
-
-      const res = await request(app)
-        .put("/exam-attempts/999/save-code")
-        .send({ codigoProgramacion: "print('ok')" });
+  describe("endpoints legacy eliminados", () => {
+    it.each([
+      ["/exam-attempts/1/finish"],
+      ["/exam-attempts/1/save-code"],
+    ])("PUT %s ya no existe", async (ruta) => {
+      const res = await request(app).put(ruta).send({ respuestas: {}, codigoProgramacion: "x" });
 
       expect(res.statusCode).toBe(404);
+      expect(prismaMock.examAttempt.update).not.toHaveBeenCalled();
     });
   });
 
