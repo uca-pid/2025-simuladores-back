@@ -4,6 +4,7 @@ import path from "path";
 import CodeExecutionService from "./codeExecution.service.ts";
 import { finConExtension, getMinutosExtra } from "./examTimeExtension.service.ts";
 import { mezclarOpcionesParaAlumno } from "../utils/ofuscacionOpciones.ts";
+import { preguntasDelIntento } from "../utils/preguntasDelIntento.ts";
 
 /**
  * Descarga todos los archivos de dataset asociados a un examen (si tiene),
@@ -587,8 +588,11 @@ export async function getExamById(
 
       // 🔒 SEGURIDAD: NO enviar respuestas correctas ni datos de test cases de la parte actual,
       // y mandar las opciones ya mezcladas para este alumno (ver ofuscacionOpciones.ts)
-      const preguntas = Array.isArray(parteSinSolucion.preguntas)
-        ? parteSinSolucion.preguntas.map((pregunta: any) => {
+      // Solo las preguntas que le tocaron (pool sorteado) y en su orden. Sin
+      // intento todavía no hay sorteo: no se manda ninguna (el front inicia el
+      // intento antes de pedir las preguntas).
+      const preguntas = attempt && Array.isArray(parteSinSolucion.preguntas)
+        ? preguntasDelIntento(parteSinSolucion.preguntas, attempt?.ordenPreguntas).map((pregunta: any) => {
             const { correctas, ...sinCorrectas } = pregunta;
             // Para matching y fill_in_blank, 'correcta' indica cantidad, no la respuesta
             if (pregunta.tipo === 'matching' || pregunta.tipo === 'fill_in_blank') {

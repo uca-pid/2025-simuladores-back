@@ -250,7 +250,7 @@ describe('getExamById para alumnos', () => {
         }),
       },
       examHistory: { upsert: jest.fn() },
-      examAttempt: { findFirst: jest.fn().mockResolvedValue(null) },
+      examAttempt: { findFirst: jest.fn().mockResolvedValue({ id: 3, currentPartIndex: 0, ordenPreguntas: null }) },
     };
 
     const { exam, error } = await getExamById(prisma, 1, 7, 'student', 5);
@@ -261,5 +261,43 @@ describe('getExamById para alumnos', () => {
     expect(numeric.opciones).toEqual([]);
     expect(multipleChoice.opciones).toHaveLength(2);
     expect(multipleChoice).not.toHaveProperty('correcta');
+  });
+
+  const prismaConPool = (attempt) => ({
+    inscription: {
+      findFirst: jest.fn().mockResolvedValue({
+        examWindow: { id: 7, examId: 1, activa: true, sinTiempo: true, estado: 'en_curso' },
+      }),
+    },
+    exam: {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 1,
+        profesorId: 99,
+        partes: [{
+          id: 10, tipo: 'multiple_choice', orden: 1, cantidadPreguntas: 2,
+          preguntas: [1, 2, 3, 4, 5].map(id => ({ id, tipo: 'essay', texto: `P${id}`, opciones: [] })),
+        }],
+      }),
+    },
+    examHistory: { upsert: jest.fn() },
+    examAttempt: { findFirst: jest.fn().mockResolvedValue(attempt) },
+  });
+
+  it('con pool sorteado manda solo las preguntas del alumno, en su orden', async () => {
+    const { getExamById } = await import('../src/services/exam.service.ts');
+    const prisma = prismaConPool({ id: 3, currentPartIndex: 0, ordenPreguntas: [4, 2] });
+
+    const { exam } = await getExamById(prisma, 1, 7, 'student', 5);
+
+    expect(exam.partes[0].preguntas.map(p => p.id)).toEqual([4, 2]);
+  });
+
+  it('sin intento iniciado no manda preguntas', async () => {
+    const { getExamById } = await import('../src/services/exam.service.ts');
+    const prisma = prismaConPool(null);
+
+    const { exam } = await getExamById(prisma, 1, 7, 'student', 5);
+
+    expect(exam.partes[0].preguntas).toEqual([]);
   });
 });

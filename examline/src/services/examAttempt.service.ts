@@ -3,6 +3,7 @@ import { loadExamDatasets } from "./exam.service.ts";
 import { isWindowOpenForAttempts } from "./examWindow.service.ts";
 import { getMinutosExtra, finConExtension } from "./examTimeExtension.service.ts";
 import { traducirRespuestaAlumno } from "../utils/ofuscacionOpciones.ts";
+import { preguntasDelIntento } from "../utils/preguntasDelIntento.ts";
 
 /**
  * Resultado de validar disponibilidad de una inscripción/ventana para iniciar un intento.
@@ -389,11 +390,7 @@ export async function prepareMultipleChoiceFinishData(
   // exactamente el subconjunto de preguntas que le tocó a ESTE alumno (puede ser
   // menor al pool completo de la parte). Hay que calificar solo sobre esas,
   // nunca sobre el pool entero, o el denominador quedaría mal para el alumno.
-  const ordenPreguntas = Array.isArray(attempt?.ordenPreguntas) ? attempt!.ordenPreguntas as number[] : null;
-
-  const preguntasAEvaluar = parte && ordenPreguntas
-    ? parte.preguntas.filter(p => ordenPreguntas.includes(p.id))
-    : parte?.preguntas;
+  const preguntasAEvaluar = parte ? preguntasDelIntento(parte.preguntas, attempt?.ordenPreguntas) : undefined;
 
   if (preguntasAEvaluar && preguntasAEvaluar.length > 0) {
     // Puntaje ponderado: cada pregunta auto-corregible suma su `puntos` (peso)
@@ -655,7 +652,8 @@ export async function advancePart(
 
   if (parte.tipo === 'multiple_choice') {
     const respuestas = body.respuestas || {};
-    const preguntaIds = parte.preguntas.map(p => p.id);
+    // Solo las preguntas que le tocaron al alumno: con pool sorteado no ve el resto
+    const preguntaIds = preguntasDelIntento(parte.preguntas, attempt.ordenPreguntas).map(p => p.id);
     const respondidas = new Set(Object.keys(respuestas).map(k => parseInt(k)));
     const faltantes = preguntaIds.filter(id => !respondidas.has(id));
     if (faltantes.length > 0) {

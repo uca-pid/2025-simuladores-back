@@ -302,3 +302,52 @@ describe("nota final con varias partes", () => {
     expect(data.puntaje).toBeCloseTo(33.33, 2);
   });
 });
+
+describe("advancePart con pool sorteado", () => {
+  it("avanza respondiendo solo las preguntas que le tocaron", async () => {
+    const { advancePart } = await import("../src/services/examAttempt.service.ts");
+    const preguntas = [1, 2, 3, 4, 5].map(id => ({ id, tipo: "essay", opciones: [], correcta: null, puntos: 1 }));
+    const partes = [
+      { id: 10, tipo: "multiple_choice", orden: 1, cantidadPreguntas: 2, preguntas },
+      { id: 11, tipo: "multiple_choice", orden: 2, preguntas: [] },
+    ];
+    const prisma = {
+      examAttempt: {
+        findUnique: jest.fn()
+          .mockResolvedValueOnce({
+            id: 5, userId: 1, examId: 1, estado: "en_progreso", partStatus: "en_curso",
+            currentPartIndex: 0, puntaje: null, puntajesPartes: null, ordenPreguntas: [4, 2],
+            examWindow: null, exam: { partes },
+          })
+          .mockResolvedValueOnce({ id: 5, userId: 1, examId: 1, ordenPreguntas: [4, 2] }),
+        update: jest.fn(({ data }) => Promise.resolve({ id: 5, ...data })),
+      },
+      examPart: { findUnique: jest.fn().mockResolvedValue(partes[0]) },
+      respuestaEstudiante: { createMany: jest.fn().mockResolvedValue({ count: 2 }) },
+    };
+
+    const result = await advancePart(prisma, 5, 1, { respuestas: { 4: "respuesta", 2: "otra" } });
+
+    expect(result.error).toBeUndefined();
+    expect(result.attempt.partStatus).toBe("esperando_continuar");
+  });
+
+  it("sigue exigiendo todas las preguntas que le tocaron", async () => {
+    const { advancePart } = await import("../src/services/examAttempt.service.ts");
+    const preguntas = [1, 2, 3].map(id => ({ id, tipo: "essay", opciones: [] }));
+    const prisma = {
+      examAttempt: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 5, userId: 1, examId: 1, estado: "en_progreso", partStatus: "en_curso",
+          currentPartIndex: 0, ordenPreguntas: [3, 1], examWindow: null,
+          exam: { partes: [{ id: 10, tipo: "multiple_choice", preguntas }] },
+        }),
+      },
+    };
+
+    const result = await advancePart(prisma, 5, 1, { respuestas: { 3: "solo una" } });
+
+    expect(result.error.status).toBe(400);
+  });
+});
+
