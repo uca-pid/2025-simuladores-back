@@ -214,6 +214,7 @@ model ExamAttempt {
   ordenPreguntas Json?     // Array de IDs de preguntas en el orden randomizado para este intento
   codigoProgramacion String? // código del estudiante para exámenes de programación
   puntaje      Float?
+  puntajesPartes Json?     // puntaje de cada parte cerrada: { "<índice de parte>": número | null (sin nota automática) }
   testResults  Json?       // resultados detallados de los test cases ejecutados
   estado       String      @default("en_progreso")
   calificacionManual Float? // calificación asignada manualmente por el profesor

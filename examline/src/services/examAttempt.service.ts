@@ -585,6 +585,50 @@ async function loadAttemptForPartTransition(
  * nunca se confía en un índice provisto por el cliente, para que un
  * estudiante no pueda saltar partes ni reabrir una ya cerrada.
  */
+/** Puntaje de cada parte cerrada (índice → puntaje; null si la parte no tiene nota automática). */
+type PuntajesPartes = Record<string, number | null>;
+
+/**
+ * Lee los puntajes por parte de un intento. Los intentos que empezaron antes de
+ * existir `puntajesPartes` solo tienen en `puntaje` el de la última parte
+ * cerrada: se usa como mejor aproximación para esa parte.
+ */
+function leerPuntajesPartes(attempt: {
+  puntajesPartes: Prisma.JsonValue | null;
+  puntaje: number | null;
+  currentPartIndex: number;
+  partStatus: string;
+}): PuntajesPartes {
+  if (attempt.puntajesPartes && typeof attempt.puntajesPartes === 'object' && !Array.isArray(attempt.puntajesPartes)) {
+    return { ...(attempt.puntajesPartes as PuntajesPartes) };
+  }
+  const ultimaCerrada = attempt.partStatus === 'esperando_continuar'
+    ? attempt.currentPartIndex
+    : attempt.currentPartIndex - 1;
+  if (ultimaCerrada >= 0 && typeof attempt.puntaje === 'number') {
+    return { [ultimaCerrada]: attempt.puntaje };
+  }
+  return {};
+}
+
+/**
+ * Nota final: promedio simple de todas las partes del examen (no pondera por
+ * cantidad de preguntas ni test cases). Una parte sin puntaje registrado (no
+ * la llegó a abrir) cuenta 0; una parte cerrada sin nota automática (null) no
+ * entra en el promedio. Devuelve undefined si ninguna parte tiene nota.
+ */
+export function calcularPuntajeFinal(puntajes: PuntajesPartes, totalPartes: number): number | undefined {
+  const notas: number[] = [];
+  for (let i = 0; i < totalPartes; i++) {
+    const puntaje = puntajes[i];
+    if (puntaje === null) continue;
+    notas.push(typeof puntaje === 'number' ? puntaje : 0);
+  }
+  const hayAlgunaNota = Object.values(puntajes).some(p => typeof p === 'number');
+  if (!hayAlgunaNota || notas.length === 0) return undefined;
+  return notas.reduce((a, b) => a + b, 0) / notas.length;
+}
+
 export async function advancePart(
   prisma: PrismaClient,
   attemptId: number,
@@ -647,12 +691,17 @@ export async function advancePart(
     partScore = partUpdateData.puntaje;
   }
 
+  // Cada parte cerrada guarda su propio puntaje; la nota final los promedia todos.
+  const puntajesPartes = leerPuntajesPartes(attempt);
+  puntajesPartes[attempt.currentPartIndex] = typeof partScore === 'number' ? partScore : null;
+
   if (!isLastPart) {
     const updated = await prisma.examAttempt.update({
       where: { id: attemptId },
       data: {
         partStatus: 'esperando_continuar',
         respuestasBorrador: Prisma.DbNull,
+        puntajesPartes,
         ...(partUpdateData.codigoProgramacion ? { codigoProgramacion: partUpdateData.codigoProgramacion } : {}),
         ...(partScore !== undefined ? { puntaje: partScore } : {})
       }
@@ -660,12 +709,8 @@ export async function advancePart(
     return { attempt: updated };
   }
 
-  // Última parte: finalizar el intento completo. El puntaje final es el
-  // promedio simple de los puntajes de las partes (simplificación deliberada;
-  // no pondera por cantidad de preguntas/test cases de cada parte).
-  const previousScore = attempt.puntaje;
-  const scores = [previousScore, partScore].filter((s): s is number => typeof s === 'number');
-  const finalScore = scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : undefined;
+  // Última parte: finalizar el intento completo con el promedio de todas las partes.
+  const finalScore = calcularPuntajeFinal(puntajesPartes, partes.length);
 
   const updated = await prisma.examAttempt.update({
     where: { id: attemptId },
@@ -674,6 +719,7 @@ export async function advancePart(
       partStatus: 'finalizada',
       finishedAt: new Date(),
       respuestasBorrador: Prisma.DbNull,
+      puntajesPartes,
       ...(partUpdateData.codigoProgramacion ? { codigoProgramacion: partUpdateData.codigoProgramacion } : {}),
       ...(partUpdateData.testResults ? { testResults: partUpdateData.testResults } : {}),
       ...(finalScore !== undefined ? { puntaje: finalScore } : {})
@@ -901,13 +947,11 @@ async function forceFinishAttempt(prisma: PrismaClient, attemptId: number) {
 
   const partes = attempt.exam.partes;
   const parte = partes[attempt.currentPartIndex];
-  const scores: number[] = [];
   const updateData: any = {};
 
-  // Puntaje de la parte anterior ya cerrada (mismo criterio que advancePart).
-  if (attempt.currentPartIndex > 0 && typeof attempt.puntaje === 'number') {
-    scores.push(attempt.puntaje);
-  }
+  // Partes ya cerradas (mismo registro que advancePart). Si estaba esperando
+  // continuar, la parte actual ya está cerrada y su puntaje registrado.
+  const puntajesPartes = leerPuntajesPartes(attempt);
 
   if (parte && attempt.partStatus === 'en_curso') {
     if (parte.tipo === 'multiple_choice') {
@@ -915,7 +959,7 @@ async function forceFinishAttempt(prisma: PrismaClient, attemptId: number) {
         ? attempt.respuestasBorrador as Record<string, any>
         : {};
       const mcData = await prepareMultipleChoiceFinishData(prisma, attemptId, parte.id, borrador);
-      if (typeof mcData.puntaje === 'number') scores.push(mcData.puntaje);
+      puntajesPartes[attempt.currentPartIndex] = typeof mcData.puntaje === 'number' ? mcData.puntaje : null;
     } else if (parte.tipo === 'programming') {
       const result = await prepareProgrammingFinishData(prisma, {
         examId: attempt.examId,
@@ -927,23 +971,16 @@ async function forceFinishAttempt(prisma: PrismaClient, attemptId: number) {
           codigoProgramacion: result.updateData.codigoProgramacion,
           ...(result.updateData.testResults ? { testResults: result.updateData.testResults } : {})
         });
-        if (typeof result.updateData.puntaje === 'number') scores.push(result.updateData.puntaje);
+        puntajesPartes[attempt.currentPartIndex] = typeof result.updateData.puntaje === 'number' ? result.updateData.puntaje : null;
       } else {
         // Sin archivo principal guardado: la parte cuenta 0.
-        scores.push(0);
+        puntajesPartes[attempt.currentPartIndex] = 0;
       }
     }
-  } else if (attempt.partStatus === 'esperando_continuar' && attempt.currentPartIndex === 0 && typeof attempt.puntaje === 'number') {
-    // Cerró la primera parte y estaba esperando continuar: su puntaje ya está en `puntaje`.
-    scores.push(attempt.puntaje);
   }
 
-  // Partes que nunca abrió cuentan 0.
-  for (let i = attempt.currentPartIndex + 1; i < partes.length; i++) {
-    scores.push(0);
-  }
-
-  const finalScore = scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : undefined;
+  // Las partes que nunca abrió cuentan 0 (calcularPuntajeFinal las completa).
+  const finalScore = calcularPuntajeFinal(puntajesPartes, partes.length);
 
   // Condicionado a 'en_progreso': si otro proceso (otra instancia, el barrido
   // automático o el cierre manual) ya lo finalizó, esta escritura no hace nada.
@@ -955,6 +992,7 @@ async function forceFinishAttempt(prisma: PrismaClient, attemptId: number) {
       partStatus: 'finalizada',
       finishedAt: new Date(),
       respuestasBorrador: Prisma.DbNull,
+      puntajesPartes,
       ...(finalScore !== undefined ? { puntaje: finalScore } : {})
     }
   });

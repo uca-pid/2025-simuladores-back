@@ -253,3 +253,69 @@ describe("updateWindowStatuses", () => {
     );
   });
 });
+
+describe("nota final con varias partes", () => {
+  it("calcularPuntajeFinal promedia todas las partes", async () => {
+    const { calcularPuntajeFinal } = await import("../src/services/examAttempt.service.ts");
+
+    expect(calcularPuntajeFinal({ 0: 100, 1: 0, 2: 0 }, 3)).toBeCloseTo(33.33, 2);
+    expect(calcularPuntajeFinal({ 0: 0, 1: 0, 2: 100 }, 3)).toBeCloseTo(33.33, 2);
+    // Parte que nunca abrió cuenta 0
+    expect(calcularPuntajeFinal({ 0: 90 }, 3)).toBe(30);
+    // Parte cerrada sin nota automática (solo preguntas de corrección manual) no entra
+    expect(calcularPuntajeFinal({ 0: 80, 1: null }, 2)).toBe(80);
+    expect(calcularPuntajeFinal({ 0: null }, 1)).toBeUndefined();
+  });
+
+  it("advancePart en la última de 3 partes (100/0/0) deja 33,3", async () => {
+    const { advancePart } = await import("../src/services/examAttempt.service.ts");
+    const pregunta = { id: 30, tipo: "short_answer", opciones: ["Paris"], correcta: null, puntos: 1 };
+    const partes = [
+      { id: 10, tipo: "multiple_choice", orden: 1, preguntas: [] },
+      { id: 11, tipo: "multiple_choice", orden: 2, preguntas: [] },
+      { id: 12, tipo: "multiple_choice", orden: 3, preguntas: [pregunta] },
+    ];
+    const prisma = {
+      examAttempt: {
+        findUnique: jest.fn()
+          .mockResolvedValueOnce({
+            id: 5, userId: 1, examId: 1, estado: "en_progreso", partStatus: "en_curso",
+            currentPartIndex: 2, puntaje: 0, puntajesPartes: { 0: 100, 1: 0 },
+            examWindow: null, exam: { partes },
+          })
+          .mockResolvedValueOnce({ id: 5, userId: 1, examId: 1, ordenPreguntas: null }),
+        update: jest.fn(({ data }) => Promise.resolve({ id: 5, ...data })),
+      },
+      examPart: { findUnique: jest.fn().mockResolvedValue(partes[2]) },
+      respuestaEstudiante: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    };
+
+    const result = await advancePart(prisma, 5, 1, { respuestas: { 30: "Londres" } });
+
+    expect(result.error).toBeUndefined();
+    expect(result.attempt.estado).toBe("finalizado");
+    expect(result.attempt.puntaje).toBeCloseTo(33.33, 2);
+    expect(result.attempt.puntajesPartes).toEqual({ 0: 100, 1: 0, 2: 0 });
+  });
+
+  it("el cierre forzado también promedia todas las partes", async () => {
+    const { finalizarIntentosEnCurso } = await import("../src/services/examAttempt.service.ts");
+    const prisma = {
+      examAttempt: {
+        findMany: jest.fn().mockResolvedValue([{ id: 5 }]),
+        // Cerró la parte 2 de 3 y estaba esperando continuar
+        findUnique: jest.fn().mockResolvedValue({
+          id: 5, userId: 1, examId: 1, estado: "en_progreso", partStatus: "esperando_continuar",
+          currentPartIndex: 1, puntaje: 0, puntajesPartes: { 0: 100, 1: 0 },
+          exam: { partes: [{ id: 10, tipo: "multiple_choice" }, { id: 11, tipo: "multiple_choice" }, { id: 12, tipo: "multiple_choice" }] },
+        }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+
+    await finalizarIntentosEnCurso(prisma, 7);
+
+    const { data } = prisma.examAttempt.updateMany.mock.calls[0][0];
+    expect(data.puntaje).toBeCloseTo(33.33, 2);
+  });
+});
