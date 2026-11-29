@@ -21,6 +21,9 @@ const prismaMock = {
   examWindow: {
     findUnique: jest.fn(),
   },
+  examTimeExtension: {
+    findMany: jest.fn(),
+  },
   sEBExchangeCode: {
     findUnique: jest.fn(),
   },
@@ -136,6 +139,94 @@ describe("ExamAttemptRoute", () => {
 
       expect(res.statusCode).toBe(403);
       expect(res.body).toHaveProperty("error");
+    });
+  });
+
+  describe("POST /exam-attempts/:attemptId/heartbeat", () => {
+    it("records activity for the owning student while the attempt is in progress", async () => {
+      prismaMock.examAttempt.findUnique.mockResolvedValue({
+        id: 1,
+        userId: 1,
+        examId: 1,
+        examWindowId: 1,
+        estado: "en_progreso",
+        exam: { usaSEB: false },
+        examWindow: { usaSEB: false },
+      });
+      prismaMock.examAttempt.update.mockResolvedValue({});
+
+      const res = await request(app).post("/exam-attempts/1/heartbeat");
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toEqual({ ok: true });
+      expect(prismaMock.examAttempt.update).toHaveBeenCalledWith({
+        where: { id: 1 },
+        data: { lastActivityAt: expect.any(Date) },
+      });
+    });
+
+    it("does not record activity after the attempt is finished", async () => {
+      prismaMock.examAttempt.findUnique.mockResolvedValue({
+        id: 1,
+        userId: 1,
+        examId: 1,
+        examWindowId: 1,
+        estado: "finalizado",
+        exam: { usaSEB: false },
+        examWindow: { usaSEB: false },
+      });
+
+      const res = await request(app).post("/exam-attempts/1/heartbeat");
+
+      expect(res.statusCode).toBe(409);
+      expect(prismaMock.examAttempt.update).not.toHaveBeenCalled();
+    });
+
+    it("does not let a student mark another student's attempt online", async () => {
+      prismaMock.examAttempt.findUnique.mockResolvedValue({
+        id: 1,
+        userId: 2,
+        examId: 1,
+        examWindowId: 1,
+        estado: "en_progreso",
+        exam: { usaSEB: false },
+        examWindow: { usaSEB: false },
+      });
+
+      const res = await request(app).post("/exam-attempts/1/heartbeat");
+
+      expect(res.statusCode).toBe(403);
+      expect(prismaMock.examAttempt.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("GET /exam-attempts/:attemptId/professor-view", () => {
+    it("includes global and individual time extensions for the graded attempt", async () => {
+      prismaMock.examAttempt.findUnique.mockResolvedValue({
+        id: 21,
+        userId: 2,
+        examId: 5,
+        examWindowId: 9,
+        exam: { profesorId: 1, partes: [] },
+        examWindow: { id: 9 },
+        user: { id: 2, nombre: "Alumno", email: "student@example.test" },
+        respuestas: [],
+      });
+      prismaMock.examTimeExtension.findMany.mockResolvedValue([
+        { id: 1, attemptId: null, minutos: 10, motivo: null, createdAt: new Date("2026-11-29T10:00:00Z") },
+        { id: 2, attemptId: 21, minutos: 5, motivo: "Corte de luz", createdAt: new Date("2026-11-29T10:10:00Z") },
+      ]);
+
+      const res = await request(app).get("/exam-attempts/21/professor-view");
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.extensionesTiempo).toEqual([
+        expect.objectContaining({ attemptId: null, minutos: 10, motivo: null }),
+        expect.objectContaining({ attemptId: 21, minutos: 5, motivo: "Corte de luz" }),
+      ]);
+      expect(prismaMock.examTimeExtension.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { examWindowId: 9, OR: [{ attemptId: null }, { attemptId: 21 }] },
+      }));
     });
   });
 

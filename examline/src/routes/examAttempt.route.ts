@@ -409,6 +409,44 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
     }
   });
 
+  // POST /exam-attempts/:attemptId/heartbeat - Marca actividad del alumno que
+  // mantiene el examen abierto para distinguir intentos en curso de alumnos online.
+  router.post("/:attemptId/heartbeat", authenticateToken, requireRole(['student']), requireSEBForAttempt, async (req, res) => {
+    const attemptId = Number(req.params.attemptId);
+    const userId = req.user!.userId;
+
+    if (!Number.isInteger(attemptId) || attemptId < 1) {
+      return res.status(400).json({ error: "ID de intento inválido" });
+    }
+
+    try {
+      const attempt = await prisma.examAttempt.findUnique({
+        where: { id: attemptId },
+        select: { id: true, userId: true, estado: true }
+      });
+
+      if (!attempt) {
+        return res.status(404).json({ error: "Intento no encontrado" });
+      }
+      if (attempt.userId !== userId) {
+        return res.status(403).json({ error: "No autorizado" });
+      }
+      if (attempt.estado !== "en_progreso") {
+        return res.status(409).json({ error: "El intento ya fue finalizado" });
+      }
+
+      await prisma.examAttempt.update({
+        where: { id: attemptId },
+        data: { lastActivityAt: new Date() }
+      });
+
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Error registrando actividad del intento:', error);
+      res.status(500).json({ error: "Error registrando actividad del intento" });
+    }
+  });
+
   // GET /exam-attempts/check/:examId - Verificar si existe intento para un examen
   router.get("/check/:examId", authenticateToken, requireRole(['student']), async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
@@ -663,6 +701,23 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         return res.status(403).json({ error: "No autorizado para ver este intento" });
       }
 
+      const extensionesTiempo = attempt.examWindowId
+        ? await prisma.examTimeExtension.findMany({
+          where: {
+            examWindowId: attempt.examWindowId,
+            OR: [{ attemptId: null }, { attemptId: attempt.id }]
+          },
+          select: {
+            id: true,
+            attemptId: true,
+            minutos: true,
+            motivo: true,
+            createdAt: true
+          },
+          orderBy: { createdAt: 'asc' }
+        })
+        : [];
+
       // Si alguna parte es de programación, incluir archivos guardados (ambas versiones)
       let manualFiles: any[] = [];
       let submissionFiles: any[] = [];
@@ -677,7 +732,8 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       const result = {
         ...attempt,
         manualFiles,
-        submissionFiles
+        submissionFiles,
+        extensionesTiempo
       };
 
       res.json(result);

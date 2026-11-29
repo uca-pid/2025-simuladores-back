@@ -148,7 +148,8 @@ export async function findOrCreateAttempt(
     examId,
     examWindowId: examWindowId ?? null,
     respuestas: {},
-    estado: "en_progreso"
+    estado: "en_progreso",
+    lastActivityAt: new Date()
   };
 
   // Para cada parte: si tiene pool balanceado configurado (cantidadFaciles/Medias/Dificiles),
