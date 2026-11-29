@@ -48,19 +48,23 @@ export async function getStudentFiles(
   prisma: PrismaClient,
   examId: number,
   studentId: number,
-  version: string
+  version: string,
+  attemptId?: number
 ) {
   return prisma.examFile.findMany({
     where: {
       examId,
       userId: studentId,
-      version
+      version,
+      ...(attemptId ? { attemptId } : {})
     },
     select: {
       id: true,
       filename: true,
       content: true,
       version: true,
+      attemptId: true,
+      partId: true,
       createdAt: true,
       updatedAt: true,
       user: {
@@ -112,20 +116,81 @@ export async function validateStudentInscription(
 }
 
 /**
- * Obtiene los archivos de un examen para el usuario autenticado en una versión dada.
+ * A quién pertenecen los archivos que se leen o escriben: el examen y el usuario,
+ * más el intento y la parte en el caso del alumno. Para otros roles (el
+ * profesor probando el editor) attemptId y partId son null.
+ */
+export interface ContextoArchivos {
+  examId: number;
+  userId: number;
+  attemptId: number | null;
+  partId: number | null;
+}
+
+/**
+ * Intento en curso del alumno en ese examen y la parte en la que está. Lo
+ * resuelve el servidor (nunca el cliente), así cada parte de programación y
+ * cada intento tienen su propio código. Devuelve null si no hay intento en curso.
+ */
+export async function resolverParteEnCurso(
+  prisma: PrismaClient,
+  userId: number,
+  examId: number
+): Promise<{ attemptId: number; partId: number } | null> {
+  const attempt = await prisma.examAttempt.findFirst({
+    where: { userId, examId, estado: 'en_progreso' },
+    orderBy: { startedAt: 'desc' },
+    include: { exam: { include: { partes: { orderBy: { orden: 'asc' }, select: { id: true } } } } }
+  });
+  const parte = attempt?.exam.partes[attempt.currentPartIndex];
+  if (!attempt || !parte) return null;
+  return { attemptId: attempt.id, partId: parte.id };
+}
+
+/** Filtro de Prisma para los archivos de un contexto. */
+const whereContexto = (ctx: ContextoArchivos) => ({
+  examId: ctx.examId,
+  userId: ctx.userId,
+  attemptId: ctx.attemptId,
+  partId: ctx.partId
+});
+
+/**
+ * Crea o actualiza un archivo. No usa upsert porque la clave única incluye
+ * attemptId/partId, que son null fuera del alumno. Si dos guardados crean el
+ * mismo archivo a la vez, el segundo choca con la clave única y actualiza.
+ */
+async function guardarArchivo(
+  prisma: PrismaClient,
+  ctx: ContextoArchivos,
+  filename: string,
+  content: string | undefined,
+  version: string
+) {
+  const where = { ...whereContexto(ctx), filename, version };
+  const existente = await prisma.examFile.findFirst({ where });
+  if (existente) {
+    return prisma.examFile.update({ where: { id: existente.id }, data: { content: content || '' } });
+  }
+  try {
+    return await prisma.examFile.create({ data: { ...where, content: content || '' } });
+  } catch (error: any) {
+    if (error?.code !== 'P2002') throw error;
+    const creadoRecien = await prisma.examFile.findFirst({ where });
+    return prisma.examFile.update({ where: { id: creadoRecien!.id }, data: { content: content || '' } });
+  }
+}
+
+/**
+ * Obtiene los archivos del contexto (intento y parte en curso del alumno) en una versión dada.
  */
 export async function getFiles(
   prisma: PrismaClient,
-  examId: number,
-  userId: number,
+  ctx: ContextoArchivos,
   version: string
 ) {
   return prisma.examFile.findMany({
-    where: {
-      examId,
-      userId,
-      version
-    },
+    where: { ...whereContexto(ctx), version },
     select: {
       id: true,
       filename: true,
@@ -141,77 +206,43 @@ export async function getFiles(
 }
 
 /**
- * Obtiene un archivo específico de un examen para el usuario autenticado.
+ * Obtiene un archivo específico del contexto.
  */
 export async function getFile(
   prisma: PrismaClient,
-  examId: number,
-  userId: number,
+  ctx: ContextoArchivos,
   filename: string,
   version: string
 ) {
   return prisma.examFile.findFirst({
-    where: {
-      examId,
-      userId,
-      filename,
-      version
-    }
+    where: { ...whereContexto(ctx), filename, version }
   });
 }
 
 /**
- * Crea o actualiza un archivo del usuario autenticado para un examen (upsert).
+ * Crea o actualiza un archivo del contexto.
  */
 export async function saveFile(
   prisma: PrismaClient,
-  examId: number,
-  userId: number,
+  ctx: ContextoArchivos,
   filename: string,
   content: string,
   version: string
 ) {
-  return prisma.examFile.upsert({
-    where: {
-      examId_userId_filename_version: {
-        examId,
-        userId,
-        filename,
-        version
-      }
-    },
-    update: {
-      content: content || '',
-      updatedAt: new Date()
-    },
-    create: {
-      examId,
-      userId,
-      filename,
-      content: content || '',
-      version
-    }
-  });
+  return guardarArchivo(prisma, ctx, filename, content, version);
 }
 
 /**
- * Elimina un archivo del usuario autenticado para un examen. Devuelve el archivo
- * eliminado, o null si no existía.
+ * Elimina un archivo del contexto. Devuelve el archivo eliminado, o null si no existía.
  */
 export async function deleteFile(
   prisma: PrismaClient,
-  examId: number,
-  userId: number,
+  ctx: ContextoArchivos,
   filename: string,
   version: string
 ) {
   const file = await prisma.examFile.findFirst({
-    where: {
-      examId,
-      userId,
-      filename,
-      version
-    }
+    where: { ...whereContexto(ctx), filename, version }
   });
 
   if (!file) {
@@ -226,13 +257,12 @@ export async function deleteFile(
 }
 
 /**
- * Guarda múltiples archivos como versión de envío ("submission") para el usuario
- * autenticado, creando o actualizando cada uno según corresponda.
+ * Guarda múltiples archivos como versión de envío ("submission") del contexto,
+ * creando o actualizando cada uno según corresponda.
  */
 export async function saveSubmissionFiles(
   prisma: PrismaClient,
-  examId: number,
-  userId: number,
+  ctx: ContextoArchivos,
   files: Array<{ filename: string; content?: string }>
 ) {
   const savedFiles = [];
@@ -244,37 +274,7 @@ export async function saveSubmissionFiles(
       continue; // Saltar archivos sin nombre
     }
 
-    // Verificar si ya existe el archivo con versión submission
-    const existingFile = await prisma.examFile.findFirst({
-      where: {
-        examId,
-        userId,
-        filename,
-        version: 'submission'
-      }
-    });
-
-    let file;
-    if (existingFile) {
-      // Actualizar archivo existente
-      file = await prisma.examFile.update({
-        where: { id: existingFile.id },
-        data: { content: content || '' }
-      });
-    } else {
-      // Crear nuevo archivo
-      file = await prisma.examFile.create({
-        data: {
-          examId,
-          userId,
-          filename,
-          content: content || '',
-          version: 'submission'
-        }
-      });
-    }
-
-    savedFiles.push(file);
+    savedFiles.push(await guardarArchivo(prisma, ctx, filename, content, 'submission'));
   }
 
   return savedFiles;
@@ -357,27 +357,13 @@ export async function saveReferenceSolutionFiles(
       continue;
     }
 
-    const file = await prisma.examFile.upsert({
-      where: {
-        examId_userId_filename_version: {
-          examId,
-          userId: profesorId,
-          filename,
-          version: 'reference_solution'
-        }
-      },
-      update: {
-        content: content || '',
-        updatedAt: new Date()
-      },
-      create: {
-        examId,
-        userId: profesorId,
-        filename,
-        content: content || '',
-        version: 'reference_solution'
-      }
-    });
+    const file = await guardarArchivo(
+      prisma,
+      { examId, userId: profesorId, attemptId: null, partId: null },
+      filename,
+      content,
+      'reference_solution'
+    );
 
     savedFiles.push(file);
   }

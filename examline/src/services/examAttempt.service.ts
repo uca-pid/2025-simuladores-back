@@ -288,7 +288,7 @@ export interface ProgrammingFinishResult {
  */
 export async function prepareProgrammingFinishData(
   prisma: PrismaClient,
-  attempt: { examId: number; userId: number; partId: number }
+  attempt: { examId: number; userId: number; partId: number; attemptId: number }
 ): Promise<ProgrammingFinishResult> {
   // 🔒 Obtener el archivo principal guardado manualmente
   // Convención: main.py (Python), main.js (JavaScript) o main.c (C)
@@ -304,11 +304,14 @@ export async function prepareProgrammingFinishData(
   const MAIN_FILE_NAMES: Record<string, string> = { python: 'main.py', javascript: 'main.js', c: 'main.c' };
   const mainFileName = MAIN_FILE_NAMES[exam.lenguajeProgramacion as string] || 'main.js';
 
-  // Buscar el archivo principal guardado manualmente (versión "manual")
+  // Buscar el archivo principal guardado manualmente (versión "manual") de
+  // este intento y esta parte: no el de otra parte ni el de un intento anterior
   const mainFile = await prisma.examFile.findFirst({
     where: {
       examId: attempt.examId,
       userId: attempt.userId,
+      attemptId: attempt.attemptId,
+      partId: attempt.partId,
       filename: mainFileName,
       version: 'manual'
     },
@@ -690,7 +693,8 @@ export async function advancePart(
     const result = await prepareProgrammingFinishData(prisma, {
       examId: attempt.examId,
       userId,
-      partId: parte.id
+      partId: parte.id,
+      attemptId
     });
     if (result.error) {
       return { error: result.error as PartAdvanceError };
@@ -972,7 +976,8 @@ async function forceFinishAttempt(prisma: PrismaClient, attemptId: number) {
       const result = await prepareProgrammingFinishData(prisma, {
         examId: attempt.examId,
         userId: attempt.userId,
-        partId: parte.id
+        partId: parte.id,
+        attemptId
       });
       if (result.updateData) {
         Object.assign(updateData, {
@@ -1084,17 +1089,20 @@ export async function finalizarSiVencido(prisma: PrismaClient, attemptId: number
 export async function getExamFilesForResults(
   prisma: PrismaClient,
   examId: number,
-  userId: number
+  userId: number,
+  attemptId: number
 ) {
   return prisma.examFile.findMany({
     where: {
       examId,
-      userId
+      userId,
+      attemptId
     },
     select: {
       id: true,
       filename: true,
       content: true,
+      partId: true,
       createdAt: true,
       updatedAt: true
     },
@@ -1111,12 +1119,14 @@ export async function getExamFilesForResults(
 export async function getExamFilesForProfessorView(
   prisma: PrismaClient,
   examId: number,
-  userId: number
+  userId: number,
+  attemptId: number
 ) {
   const manualFiles = await prisma.examFile.findMany({
     where: {
       examId,
       userId,
+      attemptId,
       version: 'manual'
     },
     select: {
@@ -1124,6 +1134,7 @@ export async function getExamFilesForProfessorView(
       filename: true,
       content: true,
       version: true,
+      partId: true,
       createdAt: true,
       updatedAt: true
     },
@@ -1136,6 +1147,7 @@ export async function getExamFilesForProfessorView(
     where: {
       examId,
       userId,
+      attemptId,
       version: 'submission'
     },
     select: {
@@ -1143,6 +1155,7 @@ export async function getExamFilesForProfessorView(
       filename: true,
       content: true,
       version: true,
+      partId: true,
       createdAt: true,
       updatedAt: true
     },

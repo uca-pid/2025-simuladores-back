@@ -5,6 +5,7 @@ import CodeExecutionService from "./codeExecution.service.ts";
 import { finConExtension, getMinutosExtra } from "./examTimeExtension.service.ts";
 import { mezclarOpcionesParaAlumno } from "../utils/ofuscacionOpciones.ts";
 import { preguntasDelIntento } from "../utils/preguntasDelIntento.ts";
+import { saveReferenceSolutionFiles } from "./examFiles.service.ts";
 
 /**
  * Descarga todos los archivos de dataset asociados a un examen (si tiene),
@@ -346,29 +347,7 @@ export async function createExam(
     const filesWithContent = referenceFiles.filter((f: any) => f.filename && f.content && f.content.trim());
 
     if (filesWithContent.length > 0) {
-      await Promise.all(filesWithContent.map((file: any) =>
-        prisma.examFile.upsert({
-          where: {
-            examId_userId_filename_version: {
-              examId: examen.id,
-              userId: profesorId,
-              filename: file.filename,
-              version: 'reference_solution'
-            }
-          },
-          update: {
-            content: file.content,
-            updatedAt: new Date()
-          },
-          create: {
-            examId: examen.id,
-            userId: profesorId,
-            filename: file.filename,
-            content: file.content,
-            version: 'reference_solution'
-          }
-        })
-      ));
+      await saveReferenceSolutionFiles(prisma, examen.id, profesorId, filesWithContent);
     }
   }
 
@@ -836,29 +815,7 @@ export async function updateExam(
     const filesWithContent = referenceFiles.filter((f: any) => f.filename && f.content && f.content.trim());
 
     if (filesWithContent.length > 0) {
-      await Promise.all(filesWithContent.map((file: any) =>
-        prisma.examFile.upsert({
-          where: {
-            examId_userId_filename_version: {
-              examId,
-              userId: profesorId,
-              filename: file.filename,
-              version: 'reference_solution'
-            }
-          },
-          update: {
-            content: file.content,
-            updatedAt: new Date()
-          },
-          create: {
-            examId,
-            userId: profesorId,
-            filename: file.filename,
-            content: file.content,
-            version: 'reference_solution'
-          }
-        })
-      ));
+      await saveReferenceSolutionFiles(prisma, examId, profesorId, filesWithContent);
     }
   }
 

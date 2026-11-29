@@ -13,11 +13,29 @@ import {
   validateExamOwnerForReferenceSolution,
   getReferenceSolutionFiles,
   saveReferenceSolutionFiles,
-  deleteReferenceSolutionFile
+  deleteReferenceSolutionFile,
+  resolverParteEnCurso,
+  type ContextoArchivos
 } from '../services/examFiles.service';
 
 const ExamFilesRoute = (prisma: PrismaClient) => {
   const router = Router();
+
+  /**
+   * Contexto de los archivos del usuario: para el alumno, su intento en curso y
+   * la parte en la que está (lo resuelve el servidor). null si el alumno no
+   * tiene un intento en curso de ese examen.
+   */
+  const contextoDelUsuario = async (req: any, examId: number): Promise<ContextoArchivos | null> => {
+    const userId = req.user!.userId;
+    if (req.user!.rol !== 'student') {
+      return { examId, userId, attemptId: null, partId: null };
+    }
+    const enCurso = await resolverParteEnCurso(prisma, userId, examId);
+    return enCurso ? { examId, userId, ...enCurso } : null;
+  };
+
+  const SIN_INTENTO_EN_CURSO = { error: 'No tenés un intento en curso de este examen' };
 
   // 🔒 Ruta para profesores: Ver archivos de un estudiante específico
   router.get('/:examId/student/:studentId/files', authenticateToken, requireRole(['professor']), async (req, res) => {
@@ -34,7 +52,8 @@ const ExamFilesRoute = (prisma: PrismaClient) => {
       }
 
       // Obtener archivos del estudiante
-      const files = await getStudentFiles(prisma, parseInt(examId), parseInt(studentId), version as string);
+      const attemptId = req.query.attemptId ? parseInt(req.query.attemptId as string) : undefined;
+      const files = await getStudentFiles(prisma, parseInt(examId), parseInt(studentId), version as string, attemptId);
 
       res.json(files);
     } catch (error) {
@@ -57,7 +76,9 @@ router.get('/:examId/files', authenticateToken, async (req, res) => {
       return res.status(validationError.status).json({ error: validationError.error });
     }
 
-    const files = await getFiles(prisma, parseInt(examId), userId, version as string);
+    const ctx = await contextoDelUsuario(req, parseInt(examId));
+    // Sin intento en curso no hay archivos de trabajo que mostrar
+    const files = ctx ? await getFiles(prisma, ctx, version as string) : [];
 
     res.json(files);
   } catch (error) {
@@ -80,7 +101,8 @@ router.get('/:examId/files/:filename', authenticateToken, async (req, res) => {
       return res.status(validationError.status).json({ error: validationError.error });
     }
 
-    const file = await getFile(prisma, parseInt(examId), userId, filename, version as string);
+    const ctx = await contextoDelUsuario(req, parseInt(examId));
+    const file = ctx ? await getFile(prisma, ctx, filename, version as string) : null;
 
     if (!file) {
       return res.status(404).json({ error: 'Archivo no encontrado' });
@@ -111,9 +133,13 @@ router.post('/:examId/files', authenticateToken, async (req, res) => {
       return res.status(validationError.status).json({ error: validationError.error });
     }
 
-    // Usar upsert para crear o actualizar en una sola operación
-    // Esto evita problemas de condición de carrera
-    const file = await saveFile(prisma, parseInt(examId), userId, filename, content, version);
+    // Se guarda en el intento y la parte en curso del alumno
+    const ctx = await contextoDelUsuario(req, parseInt(examId));
+    if (!ctx) {
+      return res.status(403).json(SIN_INTENTO_EN_CURSO);
+    }
+
+    const file = await saveFile(prisma, ctx, filename, content, version);
 
     res.json(file);
   } catch (error) {
@@ -136,7 +162,12 @@ router.delete('/:examId/files/:filename', authenticateToken, async (req, res) =>
       return res.status(validationError.status).json({ error: validationError.error });
     }
 
-    const file = await deleteFile(prisma, parseInt(examId), userId, filename, version as string);
+    const ctx = await contextoDelUsuario(req, parseInt(examId));
+    if (!ctx) {
+      return res.status(403).json(SIN_INTENTO_EN_CURSO);
+    }
+
+    const file = await deleteFile(prisma, ctx, filename, version as string);
 
     if (!file) {
       return res.status(404).json({ error: 'Archivo no encontrado' });
@@ -168,7 +199,12 @@ router.post('/:examId/files/submission', authenticateToken, async (req, res) => 
     }
 
     // Crear/actualizar todos los archivos con versión "submission"
-    const savedFiles = await saveSubmissionFiles(prisma, parseInt(examId), userId, files);
+    const ctx = await contextoDelUsuario(req, parseInt(examId));
+    if (!ctx) {
+      return res.status(403).json(SIN_INTENTO_EN_CURSO);
+    }
+
+    const savedFiles = await saveSubmissionFiles(prisma, ctx, files);
 
     res.json({
       message: 'Archivos guardados como versión de envío',

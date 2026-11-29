@@ -340,7 +340,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       // Si alguna parte es de programación, incluir archivos guardados
       let examFiles: any[] = [];
       if (attempt.exam.partes.some(p => p.tipo === 'programming')) {
-        examFiles = await getExamFilesForResults(prisma, attempt.examId, userId);
+        examFiles = await getExamFilesForResults(prisma, attempt.examId, userId, attempt.id);
       }
 
       // Agregar archivos al resultado
@@ -469,7 +469,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       let submissionFiles: any[] = [];
 
       if (attempt.exam.partes.some(p => p.tipo === 'programming')) {
-        const files = await getExamFilesForProfessorView(prisma, attempt.examId, attempt.userId);
+        const files = await getExamFilesForProfessorView(prisma, attempt.examId, attempt.userId, attempt.id);
         manualFiles = files.manualFiles;
         submissionFiles = files.submissionFiles;
       }

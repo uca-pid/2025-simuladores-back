@@ -377,3 +377,20 @@ describe("puntos de los test cases", () => {
   });
 });
 
+describe("corrección de programación por intento y parte", () => {
+  it("busca el main.py de este intento y esta parte", async () => {
+    const { prepareProgrammingFinishData } = await import("../src/services/examAttempt.service.ts");
+    const prisma = {
+      examPart: { findUnique: jest.fn().mockResolvedValue({ id: 21, lenguajeProgramacion: "python", testCases: [] }) },
+      examFile: { findFirst: jest.fn().mockResolvedValue({ content: "print(2)" }) },
+    };
+
+    const result = await prepareProgrammingFinishData(prisma, { examId: 1, userId: 1, partId: 21, attemptId: 9 });
+
+    expect(prisma.examFile.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ attemptId: 9, partId: 21, filename: "main.py", version: "manual" }),
+    }));
+    expect(result.updateData.codigoProgramacion).toBe("print(2)");
+  });
+});
+

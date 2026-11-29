@@ -22,7 +22,9 @@ const prismaMock = {
     createMany: jest.fn(),
   },
   examFile: {
-    upsert: jest.fn(),
+    findFirst: jest.fn(),
+    create: jest.fn(),
+    update: jest.fn(),
   },
   inscription: {
     findFirst: jest.fn(),
@@ -113,7 +115,8 @@ describe('ExamRoute tests', () => {
       partes: [{ id: 20, orden: 1, tipo: 'programming', preguntas: [] }],
     });
 
-    prismaMock.examFile.upsert.mockResolvedValue({});
+    prismaMock.examFile.findFirst.mockResolvedValue(null);
+    prismaMock.examFile.create.mockResolvedValue({});
 
     const res = await request(app)
       .post('/exams/create')
@@ -134,7 +137,9 @@ describe('ExamRoute tests', () => {
       });
 
     expect(res.statusCode).toBe(201);
-    expect(prismaMock.examFile.upsert).toHaveBeenCalled();
+    expect(prismaMock.examFile.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ filename: 'solution.py', version: 'reference_solution', attemptId: null, partId: null }),
+    });
   });
 
   it('POST /create rechaza un test case con puntos vacíos', async () => {
