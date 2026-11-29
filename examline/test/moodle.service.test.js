@@ -1,0 +1,55 @@
+import MoodleService, { buildMoodleEndpoint, isPublicIpAddress } from "../src/services/moodle.service.ts";
+
+describe("Moodle URL validation", () => {
+  it("builds the fixed endpoint under a Moodle base path", () => {
+    const endpoint = buildMoodleEndpoint("https://moodle.example.org/virtual/moodle/");
+
+    expect(endpoint.toString()).toBe(
+      "https://moodle.example.org/virtual/moodle/webservice/rest/server.php"
+    );
+  });
+
+  it.each([
+    "https://moodle.example.org/?",
+    "https://moodle.example.org/#",
+    "https://moodle.example.org/admin?x=1",
+    "ftp://moodle.example.org",
+    "https://user:password@moodle.example.org",
+  ])("rejects unsafe or ambiguous base URLs: %s", (moodleUrl) => {
+    expect(() => buildMoodleEndpoint(moodleUrl)).toThrow(
+      "No se pudo completar la solicitud a Moodle"
+    );
+  });
+
+  it.each([
+    ["127.0.0.1", false],
+    ["10.0.0.10", false],
+    ["169.254.169.254", false],
+    ["192.168.1.1", false],
+    ["8.8.8.8", true],
+    ["::1", false],
+    ["fc00::1", false],
+    ["fe80::1", false],
+    ["2001:4860:4860::8888", true],
+    ["2001:db8::1", false],
+  ])("classifies destination address %s", (address, expected) => {
+    expect(isPublicIpAddress(address)).toBe(expected);
+  });
+
+  it("rejects link-local metadata destinations with a generic client error", async () => {
+    const service = new MoodleService();
+    const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+
+    await expect(
+      service.verifyMoodleConnection({
+        moodleUrl: "http://169.254.169.254",
+        wsToken: "test-token",
+      })
+    ).resolves.toEqual({
+      success: false,
+      error: "Error conectando con Moodle: No se pudo completar la solicitud a Moodle",
+    });
+
+    consoleError.mockRestore();
+  });
+});

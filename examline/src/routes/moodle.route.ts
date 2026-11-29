@@ -122,8 +122,7 @@ const MoodleRoute = (prisma: PrismaClient) => {
         response: error.response
       });
       res.status(500).json({ 
-        error: "Error obteniendo tareas del curso",
-        details: error.message 
+        error: "Error obteniendo tareas del curso"
       });
     }
   });
@@ -296,8 +295,7 @@ const MoodleRoute = (prisma: PrismaClient) => {
     } catch (error: any) {
       console.error('Error syncing grades with Moodle:', error);
       res.status(500).json({ 
-        error: "Error sincronizando calificaciones con Moodle",
-        details: error.message
+        error: "Error sincronizando calificaciones con Moodle"
       });
     }
   });
