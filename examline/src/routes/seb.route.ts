@@ -81,14 +81,16 @@ const ExamStartRoute = (prisma: PrismaClient) => {
       : 'exam-attempt'
     const exchangeCode = crypto.randomBytes(32).toString("hex")
     const codeHash = crypto.createHash("sha256").update(exchangeCode).digest("hex")
-    const frontUrl = `${FRONTEND_URL1}/${examRoute}/${examId}?windowId=${windowId}&sebExchange=${exchangeCode}`
+    const frontUrl = new URL(`/${examRoute}/${examId}/seb/${windowId}/${exchangeCode}`, FRONTEND_URL1)
+    frontUrl.searchParams.set("windowId", String(windowId))
+    frontUrl.searchParams.set("sebExchange", exchangeCode)
 
     // Construir parámetros para el builder
     const params: SEBConfigParams = {
       examId: Number(examId),
       windowId: Number(windowId),
       token: exchangeCode,
-      frontUrl,
+      frontUrl: frontUrl.toString(),
       backendUrl: BACKEND_URL,
       // Las contraseñas se toman de la configuración segura de esta ventana.
     }
@@ -205,10 +207,13 @@ const ExamStartRoute = (prisma: PrismaClient) => {
     const examId = Number(req.body.examId)
     const sebSettings = sebSettingsDesde(req.body)
 
-    // El token va en el fragmento (#): el navegador no lo manda al servidor del front
+    // SEB puede descartar fragmentos y parámetros de la URL inicial; el token
+    // de alcance corto viaja en el path y sólo se envía al back en el Authorization header.
     const previewToken = generateSEBPreviewToken(req.user!.userId, examId)
-    const fragmento = new URLSearchParams({ previewToken, quitUrl: sebSettings.quitUrl }).toString()
-    const frontUrl = `${FRONTEND_URL1}/exam-preview/${examId}#${fragmento}`
+    const previewUrl = new URL(`/exam-preview/${examId}/${previewToken}`, FRONTEND_URL1)
+    previewUrl.searchParams.set("previewToken", previewToken)
+    previewUrl.searchParams.set("quitUrl", sebSettings.quitUrl)
+    const frontUrl = previewUrl.toString()
 
     const params: SEBConfigParams = {
       examId,
