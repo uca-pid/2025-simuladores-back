@@ -491,7 +491,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
     }
   });
 
-  // GET /exam-attempts/:attemptId/results - Ver resultados con respuestas correctas (solo intentos finalizados)
+  // GET /exam-attempts/:attemptId/results - Resultados visibles después de publicar las notas
   router.get("/:attemptId/results", authenticateToken, requireRole(['student']), requireSEBForAttempt, async (req, res) => {
     const attemptId = parseInt(req.params.attemptId);
     const userId = req.user!.userId;
@@ -507,7 +507,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
           exam: {
             include: { partes: { include: { preguntas: true }, orderBy: { orden: 'asc' } } }
           },
-          examWindow: { select: { id: true, nombre: true, fechaInicio: true } },
+          examWindow: { select: { id: true, nombre: true, fechaInicio: true, notasPublicadas: true } },
           respuestas: true // Incluir respuestas del nuevo modelo
         }
       });
@@ -524,6 +524,10 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       // Solo intentos finalizados pueden mostrar resultados
       if (attempt.estado !== "finalizado") {
         return res.status(403).json({ error: "El intento debe estar finalizado para ver resultados" });
+      }
+
+      if (attempt.examWindow && attempt.examWindow.notasPublicadas !== true) {
+        return res.status(403).json({ error: "Los resultados todavía no fueron publicados" });
       }
 
       // Convertir respuestas a formato legacy { preguntaId: valor }

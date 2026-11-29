@@ -187,4 +187,54 @@ describe("ExamAttemptRoute", () => {
       expect(res.body).toHaveProperty("hasAttempt", false);
     });
   });
+
+  describe("GET /exam-attempts/:attemptId/results", () => {
+    const sebCheckAttempt = {
+      userId: 1,
+      examId: 1,
+      examWindowId: 1,
+      exam: { usaSEB: false },
+      examWindow: { usaSEB: false },
+    };
+
+    const createResultAttempt = (notasPublicadas) => ({
+      id: 1,
+      userId: 1,
+      examId: 1,
+      examWindowId: 1,
+      estado: "finalizado",
+      puntaje: 10,
+      exam: { partes: [] },
+      examWindow: {
+        id: 1,
+        nombre: "Ventana de prueba",
+        fechaInicio: null,
+        notasPublicadas,
+      },
+      respuestas: [],
+    });
+
+    it("does not expose results before the exam window publishes grades", async () => {
+      prismaMock.examAttempt.findUnique
+        .mockResolvedValueOnce(sebCheckAttempt)
+        .mockResolvedValueOnce(createResultAttempt(false));
+
+      const res = await request(app).get("/exam-attempts/1/results");
+
+      expect(res.statusCode).toBe(403);
+      expect(res.body).toEqual({ error: "Los resultados todavía no fueron publicados" });
+      expect(res.body).not.toHaveProperty("puntaje");
+    });
+
+    it("returns results after the exam window publishes grades", async () => {
+      prismaMock.examAttempt.findUnique
+        .mockResolvedValueOnce(sebCheckAttempt)
+        .mockResolvedValueOnce(createResultAttempt(true));
+
+      const res = await request(app).get("/exam-attempts/1/results");
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toHaveProperty("puntaje", 10);
+    });
+  });
 });

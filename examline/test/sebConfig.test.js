@@ -61,7 +61,7 @@ describe("SEB Config Key", () => {
     expect(settings.quitPassword.length).toBeGreaterThanOrEqual(32);
   });
 
-  it("calculates a key for the complete generated SEB configuration", () => {
+  it("calculates a key for the com plete generated SEB configuration", () => {
     const xml = buildSEBXml(
       {
         examId: 1,
