@@ -162,4 +162,48 @@ describe('UserRoute tests', () => {
     expect(res.statusCode).toBe(200);
     expect(res.body.message).toMatch(/eliminado/);
   });
+
+  // ================= POST /users/reset-password/:token =================
+  describe('POST /users/reset-password/:token', () => {
+    const usuarioConToken = {
+      id: 7,
+      email: 'Juan@B.com',
+      resetToken: 'tok',
+      resetTokenExpiry: new Date(Date.now() + 60 * 60 * 1000),
+    };
+
+    it('cambia la contraseña si el email es el de la cuenta (sin importar mayúsculas)', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(usuarioConToken);
+      prismaMock.user.update.mockResolvedValue({});
+
+      const res = await request(app)
+        .post('/users/reset-password/tok')
+        .send({ password: 'hash', email: ' juan@b.com ' });
+
+      expect(res.statusCode).toBe(200);
+      expect(prismaMock.user.update).toHaveBeenCalled();
+    });
+
+    it('rechaza un email que no es el de la cuenta y no consume el link', async () => {
+      prismaMock.user.findUnique.mockResolvedValue(usuarioConToken);
+
+      const res = await request(app)
+        .post('/users/reset-password/tok')
+        .send({ password: 'hash', email: 'otro@b.com' });
+
+      expect(res.statusCode).toBe(400);
+      expect(res.body.error).toMatch(/email no corresponde/);
+      expect(prismaMock.user.update).not.toHaveBeenCalled();
+    });
+
+    it('exige el email', async () => {
+      const res = await request(app)
+        .post('/users/reset-password/tok')
+        .send({ password: 'hash' });
+
+      expect(res.statusCode).toBe(400);
+      expect(prismaMock.user.update).not.toHaveBeenCalled();
+    });
+  });
 });
+
