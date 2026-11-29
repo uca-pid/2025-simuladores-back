@@ -22,7 +22,9 @@ const prismaMock = {
     createMany: jest.fn(),
   },
   examFile: {
-    upsert: jest.fn(),
+    findFirst: jest.fn(),
+    create: jest.fn(),
+    update: jest.fn(),
   },
   inscription: {
     findFirst: jest.fn(),
@@ -113,7 +115,8 @@ describe('ExamRoute tests', () => {
       partes: [{ id: 20, orden: 1, tipo: 'programming', preguntas: [] }],
     });
 
-    prismaMock.examFile.upsert.mockResolvedValue({});
+    prismaMock.examFile.findFirst.mockResolvedValue(null);
+    prismaMock.examFile.create.mockResolvedValue({});
 
     const res = await request(app)
       .post('/exams/create')
@@ -134,7 +137,71 @@ describe('ExamRoute tests', () => {
       });
 
     expect(res.statusCode).toBe(201);
-    expect(prismaMock.examFile.upsert).toHaveBeenCalled();
+    expect(prismaMock.examFile.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ filename: 'solution.py', version: 'reference_solution', attemptId: null, partId: null }),
+    });
+  });
+
+  it('POST /create rechaza un sorteo por dificultad con 0 preguntas en total', async () => {
+    const res = await request(app)
+      .post('/exams/create')
+      .send({
+        titulo: 'MC',
+        partes: [{
+          orden: 1,
+          tipo: 'multiple_choice',
+          cantidadFaciles: 0,
+          cantidadMedias: 0,
+          cantidadDificiles: 0,
+          preguntas: [{ texto: 'P1', tipo: 'true_false', dificultad: 'media', opciones: ['V', 'F'], correcta: 0 }],
+        }],
+      });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body.error).toMatch(/al menos una pregunta/);
+  });
+
+  it('POST /create rechaza un test case con puntos vacíos', async () => {
+    const res = await request(app)
+      .post('/exams/create')
+      .send({
+        titulo: 'Prog Exam',
+        partes: [{
+          orden: 1,
+          tipo: 'programming',
+          lenguajeProgramacion: 'python',
+          enunciadoProgramacion: 'Do something',
+          testCases: [
+            { description: 'a', input: '', expectedOutput: 'hi', puntos: 1 },
+            { description: 'b', input: '', expectedOutput: 'hi', puntos: '' },
+          ],
+        }],
+      });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body.error).toMatch(/test case 2: los puntos/);
+  });
+
+  it('POST /create guarda los puntos de los test cases como número', async () => {
+    prismaMock.exam.create.mockResolvedValue({ id: 2, profesorId: 1 });
+    prismaMock.examPart.create.mockResolvedValue({ id: 20 });
+    prismaMock.exam.findUniqueOrThrow.mockResolvedValue({ id: 2, profesorId: 1, partes: [] });
+
+    const res = await request(app)
+      .post('/exams/create')
+      .send({
+        titulo: 'Prog Exam',
+        partes: [{
+          orden: 1,
+          tipo: 'programming',
+          lenguajeProgramacion: 'python',
+          enunciadoProgramacion: 'Do something',
+          testCases: [{ description: 'a', input: '', expectedOutput: 'hi', puntos: '2.5' }],
+        }],
+      });
+
+    expect(res.statusCode).toBe(201);
+    expect(JSON.stringify(prismaMock.examPart.create.mock.calls)).toContain('"puntos":2.5');
   });
 
   // ================= GET / =================
@@ -220,5 +287,84 @@ describe('ExamRoute tests', () => {
     expect(res.statusCode).toBe(200);
     expect(res.body.success).toBe(true);
     expect(prismaMock.examPart.update).toHaveBeenCalled();
+  });
+});
+
+// ================= getExamById (alumno) =================
+describe('getExamById para alumnos', () => {
+  it('no manda la respuesta de short_answer ni numeric en opciones', async () => {
+    const { getExamById } = await import('../src/services/exam.service.ts');
+    const prisma = {
+      inscription: {
+        findFirst: jest.fn().mockResolvedValue({
+          examWindow: { id: 7, examId: 1, activa: true, sinTiempo: true, estado: 'en_curso' },
+        }),
+      },
+      exam: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 1,
+          profesorId: 99,
+          partes: [{
+            id: 10,
+            tipo: 'multiple_choice',
+            orden: 1,
+            preguntas: [
+              { id: 1, tipo: 'short_answer', texto: 'Capital de Francia', opciones: ['Paris'], correcta: null },
+              { id: 2, tipo: 'numeric', texto: '2 + 2', opciones: ['4', '0'], correcta: null },
+              { id: 3, tipo: 'multiple_choice', texto: 'Elegí', opciones: ['a', 'b'], correcta: 0 },
+            ],
+          }],
+        }),
+      },
+      examHistory: { upsert: jest.fn() },
+      examAttempt: { findFirst: jest.fn().mockResolvedValue({ id: 3, currentPartIndex: 0, ordenPreguntas: null }) },
+    };
+
+    const { exam, error } = await getExamById(prisma, 1, 7, 'student', 5);
+
+    expect(error).toBeUndefined();
+    const [shortAnswer, numeric, multipleChoice] = exam.partes[0].preguntas;
+    expect(shortAnswer.opciones).toEqual([]);
+    expect(numeric.opciones).toEqual([]);
+    expect(multipleChoice.opciones).toHaveLength(2);
+    expect(multipleChoice).not.toHaveProperty('correcta');
+  });
+
+  const prismaConPool = (attempt) => ({
+    inscription: {
+      findFirst: jest.fn().mockResolvedValue({
+        examWindow: { id: 7, examId: 1, activa: true, sinTiempo: true, estado: 'en_curso' },
+      }),
+    },
+    exam: {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 1,
+        profesorId: 99,
+        partes: [{
+          id: 10, tipo: 'multiple_choice', orden: 1, cantidadPreguntas: 2,
+          preguntas: [1, 2, 3, 4, 5].map(id => ({ id, tipo: 'essay', texto: `P${id}`, opciones: [] })),
+        }],
+      }),
+    },
+    examHistory: { upsert: jest.fn() },
+    examAttempt: { findFirst: jest.fn().mockResolvedValue(attempt) },
+  });
+
+  it('con pool sorteado manda solo las preguntas del alumno, en su orden', async () => {
+    const { getExamById } = await import('../src/services/exam.service.ts');
+    const prisma = prismaConPool({ id: 3, currentPartIndex: 0, ordenPreguntas: [4, 2] });
+
+    const { exam } = await getExamById(prisma, 1, 7, 'student', 5);
+
+    expect(exam.partes[0].preguntas.map(p => p.id)).toEqual([4, 2]);
+  });
+
+  it('sin intento iniciado no manda preguntas', async () => {
+    const { getExamById } = await import('../src/services/exam.service.ts');
+    const prisma = prismaConPool(null);
+
+    const { exam } = await getExamById(prisma, 1, 7, 'student', 5);
+
+    expect(exam.partes[0].preguntas).toEqual([]);
   });
 });
