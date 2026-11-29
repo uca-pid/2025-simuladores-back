@@ -8,6 +8,15 @@ function hashSHA256(text: string): string {
   return crypto.createHash("sha256").update(text).digest("hex");
 }
 
+function escapeXml(value: unknown): string {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
 /**
  * Interfaz para los parámetros de configuración de SEB
  */
@@ -122,6 +131,12 @@ export function sebSettingsDesde(fuente: Record<string, any>): ExamWindowSEBSett
   const num = (valor: any, porDefecto: number) => (valor === undefined || valor === null || isNaN(Number(valor)) ? porDefecto : Number(valor));
   const texto = (valor: any, porDefecto: string) => (typeof valor === 'string' && valor.trim() ? valor.trim() : porDefecto);
   const kioskMode = num(fuente.kioskMode, 0);
+  const passwordSeguro = (valor: any) => {
+    const textoActual = texto(valor, "");
+    return !textoActual || textoActual === "12345"
+      ? crypto.randomBytes(24).toString("base64url")
+      : textoActual;
+  };
 
   return {
     unsafeMode: bool(fuente.sebUnsafeMode, false),
@@ -158,8 +173,8 @@ export function sebSettingsDesde(fuente: Record<string, any>): ExamWindowSEBSett
 
     // URLs y contraseñas
     quitUrl: texto(fuente.sebQuitUrl, "https://ferocarcineto.com.ar/"),
-    quitPassword: texto(fuente.sebQuitPassword, "12345"),
-    settingsPassword: texto(fuente.sebSettingsPassword, "12345"),
+    quitPassword: passwordSeguro(fuente.sebQuitPassword),
+    settingsPassword: passwordSeguro(fuente.sebSettingsPassword),
 
     // Virtual y Ventanas
     allowZoom: bool(fuente.sebAllowZoom, false),
@@ -183,7 +198,7 @@ export function buildSEBXml(
   const hashedSettingsPassword = hashSHA256(settingsPassword || settings.settingsPassword);
 
   // Escapar URL para XML
-  const escapedFrontUrl = frontUrl.replace(/&/g, "&amp;");
+  const escapedFrontUrl = escapeXml(frontUrl);
 
   // Si estamos en unsafeMode, sobrescribir las restricciones
   if (settings.unsafeMode) {
@@ -210,7 +225,7 @@ export function buildSEBXml(
   const windowsTaskBar = settings.showTaskBar;
 
   // URL de salida
-  const quitUrl = settings.quitUrl;
+  const quitUrl = escapeXml(settings.quitUrl);
 
   // Construir el XML de SEB
   const sebPlist = `<?xml version="1.0" encoding="utf-8"?>

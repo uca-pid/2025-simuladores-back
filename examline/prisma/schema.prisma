@@ -73,6 +73,17 @@ model Exam {
   examFiles             ExamFile[]
 }
 
+model SEBExchangeCode {
+  id         String   @id @default(cuid())
+  codeHash   String   @unique
+  userId     Int
+  examId     Int
+  examWindowId Int
+  expiresAt  DateTime
+  usedAt     DateTime?
+  createdAt  DateTime @default(now())
+}
+
 model ExamPart {
   id                    Int      @id @default(autoincrement())
   examId                Int

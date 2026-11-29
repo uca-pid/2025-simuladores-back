@@ -10,8 +10,8 @@ import ExamStartRoute from "./seb.route"
 import CodeExecutionRoute from "./codeExecution.route"
 import MoodleRoute from "./moodle.route"
 import QuestionBankRoute from "./questionBank.route"
-import path from "path"
 import express from "express"
+import path from "path"
 
 const addRoutes = (app: Express, prisma: PrismaClient) => {
     app.get('/', (req, res) => {
@@ -30,7 +30,6 @@ const addRoutes = (app: Express, prisma: PrismaClient) => {
     app.use('/code-execution', CodeExecutionRoute(prisma))
     app.use('/moodle', MoodleRoute(prisma))
     app.use('/question-bank', QuestionBankRoute)
-    app.use('/examenes', express.static(path.join(process.cwd(), "examenes")));
     app.use('/uploads', express.static(path.join(process.cwd(), "uploads")));
 
 
