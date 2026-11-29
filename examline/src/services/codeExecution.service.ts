@@ -1,11 +1,8 @@
-import { exec, execFile, spawn } from 'child_process';
-import { promisify } from 'util';
-import { writeFile, unlink, mkdir, rm } from 'fs/promises';
+import { execFile, spawn } from 'child_process';
+import { writeFile, mkdir, rm } from 'fs/promises';
 import path from 'path';
 import { randomBytes } from 'crypto';
 import os from 'os';
-
-const execAsync = promisify(exec);
 
 interface DatasetFile {
   name: string; // nombre de archivo que el código del alumno espera abrir, ej. "vuelos.csv"
@@ -24,11 +21,6 @@ interface ExecutionResult {
   error: string | null;
   exitCode: number;
   executionTime: number;
-}
-
-interface ValidationResult {
-  valid: boolean;
-  errors: string[];
 }
 
 /** Resultado crudo de correr un proceso del alumno (antes de armar el ExecutionResult). */
@@ -558,154 +550,6 @@ rl.on('close', () => {
 `;
 
     return polyfill + code + epilog;
-  }
-
-  /**
-   * Valida la sintaxis del código sin ejecutarlo
-   */
-  async validateSyntax(code: string, language: 'python' | 'javascript' | 'c'): Promise<ValidationResult> {
-    try {
-      if (language === 'python') {
-        return await this.validatePythonSyntax(code);
-      } else if (language === 'javascript') {
-        return await this.validateJavaScriptSyntax(code);
-      } else if (language === 'c') {
-        return await this.validateCSyntax(code);
-      } else {
-        return {
-          valid: false,
-          errors: [`Lenguaje no soportado: ${language}`]
-        };
-      }
-    } catch (error: any) {
-      return {
-        valid: false,
-        errors: [error.message]
-      };
-    }
-  }
-
-  /**
-   * Valida sintaxis de Python usando py_compile
-   */
-  private async validatePythonSyntax(code: string): Promise<ValidationResult> {
-    const tempFile = await this.createTempFile(code, '.py');
-
-    try {
-      // Usar py_compile para validar sintaxis
-      const validateScript = `import py_compile; py_compile.compile('${tempFile.replace(/\\/g, '\\\\')}', doraise=True)`;
-      
-      await execAsync(
-        `python -c "${validateScript}"`,
-        {
-          timeout: 5000,
-          windowsHide: true,
-        }
-      );
-
-      return {
-        valid: true,
-        errors: []
-      };
-
-    } catch (error: any) {
-      const errorOutput = error.stderr || error.message;
-      return {
-        valid: false,
-        errors: [errorOutput]
-      };
-
-    } finally {
-      await this.cleanupTempFile(tempFile);
-    }
-  }
-
-  /**
-   * Valida sintaxis de JavaScript usando node --check
-   */
-  private async validateJavaScriptSyntax(code: string): Promise<ValidationResult> {
-    const tempFile = await this.createTempFile(code, '.js');
-
-    try {
-      await execAsync(
-        `node --check "${tempFile}"`,
-        {
-          timeout: 5000,
-          windowsHide: true,
-        }
-      );
-
-      return {
-        valid: true,
-        errors: []
-      };
-
-    } catch (error: any) {
-      const errorOutput = error.stderr || error.message;
-      return {
-        valid: false,
-        errors: [errorOutput]
-      };
-
-    } finally {
-      await this.cleanupTempFile(tempFile);
-    }
-  }
-
-  /**
-   * Valida sintaxis de C usando gcc -fsyntax-only (no genera binario)
-   */
-  private async validateCSyntax(code: string): Promise<ValidationResult> {
-    const tempFile = await this.createTempFile(code, '.c');
-
-    try {
-      await execAsync(
-        `gcc -fsyntax-only "${tempFile}"`,
-        {
-          timeout: 5000,
-          windowsHide: true,
-        }
-      );
-
-      return {
-        valid: true,
-        errors: []
-      };
-
-    } catch (error: any) {
-      const errorOutput = error.stderr || error.message;
-      return {
-        valid: false,
-        errors: [errorOutput]
-      };
-
-    } finally {
-      await this.cleanupTempFile(tempFile);
-    }
-  }
-
-  /**
-   * Crea un archivo temporal con el código
-   */
-  private async createTempFile(code: string, extension: string): Promise<string> {
-    const randomName = randomBytes(16).toString('hex');
-    const fileName = `code_${randomName}${extension}`;
-    const filePath = path.join(this.tempDir, fileName);
-
-    await writeFile(filePath, code, 'utf-8');
-    return filePath;
-  }
-
-  /**
-   * Elimina un archivo temporal
-   */
-  private async cleanupTempFile(filePath: string): Promise<void> {
-    try {
-      await unlink(filePath);
-    } catch (error) {
-      // Ignorar errores al eliminar (el archivo puede no existir)
-      console.warn(`No se pudo eliminar archivo temporal: ${filePath}`);
-    }
   }
 
   /**

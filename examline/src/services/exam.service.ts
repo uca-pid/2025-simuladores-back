@@ -1,6 +1,5 @@
 import { type PrismaClient } from "@prisma/client";
-import { readFile } from "fs/promises";
-import path from "path";
+import { descargarDataset, esNombreDeDatasetValido, esUrlDeDatasetValida, validarDatasetFiles } from "../utils/datasets.ts";
 import CodeExecutionService from "./codeExecution.service.ts";
 import { finConExtension, getMinutosExtra } from "./examTimeExtension.service.ts";
 import { mezclarOpcionesParaAlumno } from "../utils/ofuscacionOpciones.ts";
@@ -11,8 +10,11 @@ import { mezclarOpcionesParaAlumno } from "../utils/ofuscacionOpciones.ts";
  * CodeExecutionService.executeCode / DatasetFile). Soporta tanto el array
  * nuevo `datasetFiles` como, por compatibilidad con exámenes creados antes de
  * esta función, el par legacy `datasetCsvUrl`/`datasetCsvNombre` (un solo archivo).
- * Las urls pueden ser absolutas (Cloudinary) o rutas relativas heredadas de
- * cuando los archivos se guardaban en disco local.
+ *
+ * Sólo se descargan urls de la cuenta de Cloudinary propia (ver
+ * utils/datasets.ts, ticket #46). Ya no se leen rutas del disco: las urls que
+ * no pasan la validación (incluidas rutas relativas de exámenes muy viejos) se
+ * omiten con un aviso en el log.
  */
 export async function loadExamDatasets(part: {
   datasetFiles?: unknown;
@@ -31,16 +33,12 @@ export async function loadExamDatasets(part: {
 
   const datasets = await Promise.all(
     allEntries.map(async ({ url, nombre }) => {
+      if (!esNombreDeDatasetValido(nombre) || !esUrlDeDatasetValida(url)) {
+        console.warn(`Dataset "${String(nombre)}" omitido: la url o el nombre no son válidos (ver utils/datasets.ts)`);
+        return null;
+      }
       try {
-        let content: string;
-        if (/^https?:\/\//i.test(url)) {
-          const response = await fetch(url);
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          content = await response.text();
-        } else {
-          const filePath = path.join(process.cwd(), url.replace(/^\/+/, ""));
-          content = await readFile(filePath, "utf-8");
-        }
+        const content = await descargarDataset(url);
         return { name: nombre, content };
       } catch (err) {
         console.error(`No se pudo leer el dataset "${nombre}" del examen:`, err);
@@ -174,6 +172,12 @@ function validatePart(parte: any, index: number): ExamValidationError | null {
       : [];
     if (testCasesValidos.length === 0) {
       return { status: 400, error: `Parte ${index + 1}: se requiere al menos un test case con el output esperado completo` };
+    }
+
+    // Sólo datasets subidos con upload-dataset (ticket #46)
+    const errorDatasets = validarDatasetFiles(parte.datasetFiles);
+    if (errorDatasets) {
+      return { status: 400, error: `Parte ${index + 1}: ${errorDatasets}` };
     }
   } else if (tipo === 'multiple_choice') {
     if (!preguntas || preguntas.length === 0) {

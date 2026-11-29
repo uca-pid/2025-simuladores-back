@@ -106,35 +106,9 @@ const CodeExecutionRoute = (prisma: PrismaClient) => {
     }
   });
 
-  /**
-   * POST /code-execution/validate
-   * Valida sintaxis del código sin ejecutarlo
-   */
-  router.post('/validate', authenticateToken, async (req, res) => {
-    try {
-      const { code, language } = req.body;
-
-      if (!code || !language) {
-        return res.status(400).json({
-          error: 'Código y lenguaje son requeridos'
-        });
-      }
-
-      const result = await codeExecutionService.validateSyntax(code, language);
-
-      return res.json({
-        valid: result.valid,
-        errors: result.errors
-      });
-
-    } catch (error: any) {
-      console.error('Error validando código:', error);
-      return res.status(500).json({
-        error: 'Error interno al validar código',
-        details: error.message
-      });
-    }
-  });
+  // POST /code-execution/validate se eliminó (ticket #45): compilaba C en el
+  // host con el entorno del servidor, y con #include se podían leer archivos
+  // como el .env. /run ya devuelve los errores de compilación desde el sandbox.
 
   /**
    * POST /code-execution/execute

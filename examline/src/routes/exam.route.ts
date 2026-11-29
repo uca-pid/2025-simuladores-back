@@ -14,6 +14,7 @@ import {
   testSolutionPreview,
   saveReferenceSolution
 } from "../services/exam.service.ts";
+import { validarDatasetFiles } from "../utils/datasets.ts";
 
 // CLOUDINARY_URL en el .env configura el SDK automáticamente
 const uploadToCloudinary = (buffer: Buffer, folder: string, publicId: string): Promise<string> => {
@@ -341,6 +342,12 @@ const ExamRoute = (prisma: PrismaClient) => {
 
       if (!testCases || !Array.isArray(testCases) || testCases.length === 0) {
         return res.status(400).json({ error: "Debe proporcionar test cases" });
+      }
+
+      // Sólo datasets subidos con upload-dataset (ticket #46)
+      const errorDatasets = validarDatasetFiles(datasetFiles);
+      if (errorDatasets) {
+        return res.status(400).json({ error: errorDatasets });
       }
 
       const testResults = await testSolutionPreview(codeExecutionService, code, language, testCases, datasetFiles);
