@@ -752,15 +752,22 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
         return res.status(400).json({ error: 'Todas las partes ya están habilitadas' });
       }
 
-      const updatedWindow = await prisma.examWindow.update({
-        where: { id: windowId },
-        data: { partesHabilitadas: existingWindow.partesHabilitadas + 1 }
+      // Condicional al valor leído: si llegan dos pedidos a la vez (doble clic),
+      // solo el primero habilita la siguiente parte; el otro no suma una más.
+      const siguiente = existingWindow.partesHabilitadas + 1;
+      const { count } = await prisma.examWindow.updateMany({
+        where: { id: windowId, partesHabilitadas: existingWindow.partesHabilitadas },
+        data: { partesHabilitadas: siguiente }
       });
+
+      if (count === 0) {
+        return res.status(409).json({ error: 'La parte ya se habilitó desde otra solicitud. Recargá para ver el estado actual.' });
+      }
 
       res.json({
         success: true,
-        message: `Parte ${updatedWindow.partesHabilitadas} habilitada para todos`,
-        partesHabilitadas: updatedWindow.partesHabilitadas
+        message: `Parte ${siguiente} habilitada para todos`,
+        partesHabilitadas: siguiente
       });
     } catch (error) {
       console.error('Error habilitando parte:', error);
