@@ -70,6 +70,22 @@ app.use(cors());
 // Middleware para parsear JSON
 app.use(express.json());
 
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const isExamFlowRequest =
+    req.path.startsWith('/exam-start') ||
+    req.path.startsWith('/exam-attempts') ||
+    req.path.startsWith('/exams/');
+
+  if (process.env.NODE_ENV !== 'production' && isExamFlowRequest) {
+    const path = req.originalUrl.split('?')[0].replace(/\d+/g, ':id');
+    res.on('finish', () => {
+      console.info(`[exam-flow] ${req.method} ${path} -> ${res.statusCode}`);
+    });
+  }
+
+  next();
+});
+
 // Ruta de ejemplo
 app.get('/', (req: Request, res: Response) => {
   res.json({ message: 'Hola, Express!' });

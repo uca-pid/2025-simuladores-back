@@ -1,6 +1,7 @@
 import { type PrismaClient } from '@prisma/client';
-import { Router } from 'express';
+import { Router, type Request, type Response, type NextFunction } from 'express';
 import { authenticateToken, requireRole } from '../middleware/auth';
+import { validateSEBExamRequest } from '../services/sebRequest.service.ts';
 import {
   validateExamOwnership,
   getStudentFiles,
@@ -18,6 +19,21 @@ import {
 
 const ExamFilesRoute = (prisma: PrismaClient) => {
   const router = Router();
+  const requireSEBForExam = async (req: Request, res: Response, next: NextFunction) => {
+    if (req.user?.rol !== 'student') return next();
+
+    const examId = Number(req.params.examId);
+    if (!Number.isInteger(examId) || examId < 1) return next();
+
+    try {
+      const error = await validateSEBExamRequest(prisma, req, examId);
+      if (error) return res.status(403).json({ error });
+      next();
+    } catch (error) {
+      console.error('Error validando Safe Exam Browser para los archivos:', error);
+      res.status(500).json({ error: 'Error validando Safe Exam Browser' });
+    }
+  };
 
   // 🔒 Ruta para profesores: Ver archivos de un estudiante específico
   router.get('/:examId/student/:studentId/files', authenticateToken, requireRole(['professor']), async (req, res) => {
@@ -44,7 +60,7 @@ const ExamFilesRoute = (prisma: PrismaClient) => {
   });
 
 // Obtener todos los archivos de un examen para un estudiante
-router.get('/:examId/files', authenticateToken, async (req, res) => {
+router.get('/:examId/files', authenticateToken, requireSEBForExam, async (req, res) => {
   try {
     const { examId } = req.params;
     const userId = req.user!.userId;
@@ -67,7 +83,7 @@ router.get('/:examId/files', authenticateToken, async (req, res) => {
 });
 
 // Obtener un archivo específico
-router.get('/:examId/files/:filename', authenticateToken, async (req, res) => {
+router.get('/:examId/files/:filename', authenticateToken, requireSEBForExam, async (req, res) => {
   try {
     const { examId, filename } = req.params;
     const userId = req.user!.userId;
@@ -94,7 +110,7 @@ router.get('/:examId/files/:filename', authenticateToken, async (req, res) => {
 });
 
 // Crear o actualizar un archivo
-router.post('/:examId/files', authenticateToken, async (req, res) => {
+router.post('/:examId/files', authenticateToken, requireSEBForExam, async (req, res) => {
   try {
     const { examId } = req.params;
     const { filename, content, version = 'manual' } = req.body; // Agregar version con default 'manual'
@@ -123,7 +139,7 @@ router.post('/:examId/files', authenticateToken, async (req, res) => {
 });
 
 // Eliminar un archivo
-router.delete('/:examId/files/:filename', authenticateToken, async (req, res) => {
+router.delete('/:examId/files/:filename', authenticateToken, requireSEBForExam, async (req, res) => {
   try {
     const { examId, filename } = req.params;
     const userId = req.user!.userId;
@@ -150,7 +166,7 @@ router.delete('/:examId/files/:filename', authenticateToken, async (req, res) =>
 });
 
 // Nuevo endpoint: Guardar múltiples archivos como versión de envío (submission)
-router.post('/:examId/files/submission', authenticateToken, async (req, res) => {
+router.post('/:examId/files/submission', authenticateToken, requireSEBForExam, async (req, res) => {
   try {
     const { examId } = req.params;
     const { files } = req.body; // Array de { filename, content }

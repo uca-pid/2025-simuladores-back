@@ -1,11 +1,99 @@
 import { type PrismaClient } from "@prisma/client";
+import { type Request } from "express";
+import { createRequire } from "node:module";
 import crypto from "crypto";
+import { type PlistValue } from "plist";
+
+const parsePlist: typeof import("plist").parse = createRequire(
+  `${process.cwd()}/package.json`
+)("plist").parse;
+const sebKeyCollator = new Intl.Collator("en-US", {
+  usage: "sort",
+  sensitivity: "variant",
+  caseFirst: "lower",
+});
 
 /**
  * Hashea una contraseña usando SHA-256
  */
 function hashSHA256(text: string): string {
   return crypto.createHash("sha256").update(text).digest("hex");
+}
+
+function isEmptySEBDictionary(value: PlistValue): boolean {
+  return Boolean(
+    value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    !(value instanceof Uint8Array) &&
+    !(value instanceof Date) &&
+    Object.keys(value).length === 0
+  );
+}
+
+function stringifySEBValue(value: PlistValue): string {
+  if (Array.isArray(value)) {
+    return `[${value.filter((item) => !isEmptySEBDictionary(item)).map(stringifySEBValue).join(",")}]`;
+  }
+
+  if (value instanceof Uint8Array) {
+    return `"${Buffer.from(value).toString("base64")}"`;
+  }
+
+  if (value instanceof Date) {
+    return `"${value.toISOString()}"`;
+  }
+
+  if (value && typeof value === "object") {
+    const keys = Object.keys(value)
+      .filter((key) => key !== "originatorVersion")
+      .filter((key) => !isEmptySEBDictionary(value[key]))
+      .sort((a, b) => sebKeyCollator.compare(a, b));
+
+    return `{${keys.map((key) => `"${key}":${stringifySEBValue(value[key])}`).join(",")}}`;
+  }
+
+  if (typeof value === "string") {
+    return `"${value}"`;
+  }
+
+  return JSON.stringify(value) ?? "null";
+}
+
+/** Calcula el Config Key definido por SEB a partir del plist generado. */
+export function configKeyFromSEBXml(xml: string): string {
+  const settings = parsePlist(xml);
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
+    throw new Error("La configuración SEB generada no contiene un diccionario plist");
+  }
+
+  return hashSHA256(stringifySEBValue(settings));
+}
+
+/** Calcula el hash por URL que SEB envía en X-SafeExamBrowser-ConfigKeyHash. */
+export function sebRequestHash(url: string, configKey: string): string {
+  const absoluteUrl = new URL(url);
+  absoluteUrl.hash = "";
+  return hashSHA256(`${absoluteUrl.toString()}${configKey}`);
+}
+
+export function sebRequestUrl(req: Request): string {
+  const configuredProtocol = process.env.BACKEND_URL
+    ? new URL(process.env.BACKEND_URL).protocol.slice(0, -1)
+    : req.protocol;
+  return `${configuredProtocol}://${req.get("host")}${req.originalUrl}`;
+}
+
+export function isValidSEBRequestHash(url: string, configKey: string, suppliedHash: string | undefined): boolean {
+  if (!configKey || !suppliedHash || !/^[a-f0-9]{64}$/i.test(suppliedHash)) {
+    return false;
+  }
+
+  const expectedHash = sebRequestHash(url, configKey);
+  return crypto.timingSafeEqual(
+    Buffer.from(expectedHash, "hex"),
+    Buffer.from(suppliedHash, "hex")
+  );
 }
 
 function escapeXml(value: unknown): string {
@@ -116,9 +204,14 @@ export async function getExamWindowSEBSettings(
     return null;
   }
 
-  // La configuración pertenece al examen: todas las ventanas usan esta fuente.
-  // window/exam conserva campos legacy para compatibilidad con registros existentes.
-  return sebSettingsDesde(examWindow.exam);
+  // La configuración general se comparte desde el examen; URL y contraseñas son
+  // propias de la ventana para que cada .seb tenga credenciales independientes.
+  return sebSettingsDesde({
+    ...examWindow.exam,
+    sebQuitUrl: examWindow.sebQuitUrl || examWindow.exam.sebQuitUrl,
+    sebQuitPassword: examWindow.sebQuitPassword || examWindow.exam.sebQuitPassword,
+    sebSettingsPassword: examWindow.sebSettingsPassword || examWindow.exam.sebSettingsPassword,
+  });
 }
 
 /**
@@ -130,10 +223,11 @@ export function sebSettingsDesde(fuente: Record<string, any>): ExamWindowSEBSett
   const bool = (valor: any, porDefecto: boolean) => (valor === undefined || valor === null ? porDefecto : Boolean(valor));
   const num = (valor: any, porDefecto: number) => (valor === undefined || valor === null || isNaN(Number(valor)) ? porDefecto : Number(valor));
   const texto = (valor: any, porDefecto: string) => (typeof valor === 'string' && valor.trim() ? valor.trim() : porDefecto);
+  const defaultQuitUrl = process.env.SEB_QUIT_URL || process.env.FRONTEND_URL || "http://localhost:3000/";
   const kioskMode = num(fuente.kioskMode, 0);
   const passwordSeguro = (valor: any) => {
     const textoActual = texto(valor, "");
-    return !textoActual || textoActual === "12345"
+    return !textoActual
       ? crypto.randomBytes(24).toString("base64url")
       : textoActual;
   };
@@ -172,7 +266,7 @@ export function sebSettingsDesde(fuente: Record<string, any>): ExamWindowSEBSett
     allowUploads: bool(fuente.sebAllowUploads, false),
 
     // URLs y contraseñas
-    quitUrl: texto(fuente.sebQuitUrl, "https://ferocarcineto.com.ar/"),
+    quitUrl: texto(fuente.sebQuitUrl, defaultQuitUrl),
     quitPassword: passwordSeguro(fuente.sebQuitPassword),
     settingsPassword: passwordSeguro(fuente.sebSettingsPassword),
 
@@ -465,7 +559,7 @@ export function buildSEBXml(
     <key>browserURLSalt</key>
     <true />
     <key>sendBrowserExamKey</key>
-    <false />
+    <true />
     <key>quitURL</key>
     <string>${quitUrl}</string>
     <key>restartExamURL</key>

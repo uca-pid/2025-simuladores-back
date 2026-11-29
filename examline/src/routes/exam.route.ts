@@ -4,6 +4,7 @@ import multer from "multer";
 import { v2 as cloudinary } from "cloudinary";
 import { authenticateToken, requireRole, requireOwnership } from "../middleware/auth.ts";
 import CodeExecutionService from "../services/codeExecution.service.ts";
+import { validateSEBExamRequest } from "../services/sebRequest.service.ts";
 import {
   createExam,
   getExamsForUser,
@@ -231,6 +232,11 @@ const ExamRoute = (prisma: PrismaClient) => {
     if (isNaN(examId)) return res.status(400).json({ error: "examId inválido" });
 
     try {
+      const sebError = await validateSEBExamRequest(prisma, req, examId, windowId);
+      if (sebError) {
+        return res.status(403).json({ error: sebError });
+      }
+
       const result = await getExamById(prisma, examId, windowId, req.user!.rol, req.user!.userId);
 
       if (result.error) {

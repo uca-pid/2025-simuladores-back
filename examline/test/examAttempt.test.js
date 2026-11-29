@@ -18,6 +18,12 @@ const prismaMock = {
   exam: {
     findUnique: jest.fn(),
   },
+  examWindow: {
+    findUnique: jest.fn(),
+  },
+  sEBExchangeCode: {
+    findUnique: jest.fn(),
+  },
   examFile: {
     findFirst: jest.fn(),
     findMany: jest.fn(),
@@ -50,9 +56,31 @@ describe("ExamAttemptRoute", () => {
   });
 
   describe("POST /exam-attempts/start", () => {
+    it("should reject starting an SEB window without a valid SEB session", async () => {
+      prismaMock.inscription.findUnique.mockResolvedValue({
+        examWindow: { activa: true, estado: "programada", sinTiempo: true },
+      });
+      prismaMock.examWindow.findUnique.mockResolvedValue({
+        usaSEB: true,
+        exam: { usaSEB: true },
+      });
+
+      const res = await request(app)
+        .post("/exam-attempts/start")
+        .send({ examId: 1, examWindowId: 1 });
+
+      expect(res.statusCode).toBe(403);
+      expect(res.body.error).toMatch(/Safe Exam Browser/);
+      expect(prismaMock.examAttempt.create).not.toHaveBeenCalled();
+    });
+
     it("should create a new attempt if none exists", async () => {
       prismaMock.inscription.findUnique.mockResolvedValue({
         examWindow: { activa: true, estado: "programada", sinTiempo: true },
+      });
+      prismaMock.examWindow.findUnique.mockResolvedValue({
+        usaSEB: false,
+        exam: { usaSEB: false },
       });
       prismaMock.examAttempt.findFirst.mockResolvedValue(null);
       prismaMock.exam.findUnique.mockResolvedValue({ id: 1, ordenAleatorio: false, partes: [] });
@@ -70,6 +98,10 @@ describe("ExamAttemptRoute", () => {
       prismaMock.inscription.findUnique.mockResolvedValue({
         examWindow: { activa: true, estado: "programada", sinTiempo: true },
       });
+      prismaMock.examWindow.findUnique.mockResolvedValue({
+        usaSEB: false,
+        exam: { usaSEB: false },
+      });
       prismaMock.examAttempt.findFirst.mockResolvedValue({ id: 42 });
 
       const res = await request(app)
@@ -78,6 +110,21 @@ describe("ExamAttemptRoute", () => {
 
       expect(res.statusCode).toBe(200);
       expect(res.body).toHaveProperty("id", 42);
+    });
+
+    it("should reject an SEB attempt status request without a valid SEB session", async () => {
+      prismaMock.examAttempt.findUnique.mockResolvedValue({
+        userId: 1,
+        examId: 1,
+        examWindowId: 1,
+        exam: { usaSEB: true },
+        examWindow: { usaSEB: true },
+      });
+
+      const res = await request(app).get("/exam-attempts/1/status");
+
+      expect(res.statusCode).toBe(403);
+      expect(res.body.error).toMatch(/Safe Exam Browser/);
     });
 
     it("should return 403 if not enrolled", async () => {

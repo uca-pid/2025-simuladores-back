@@ -5,6 +5,9 @@ import crypto from "crypto"
 import {
   getExamWindowSEBSettings,
   buildSEBXml,
+  configKeyFromSEBXml,
+  isValidSEBRequestHash,
+  sebRequestUrl,
   sebSettingsDesde,
   type SEBConfigParams,
   type ExamWindowSEBSettings
@@ -78,15 +81,6 @@ const ExamStartRoute = (prisma: PrismaClient) => {
       : 'exam-attempt'
     const exchangeCode = crypto.randomBytes(32).toString("hex")
     const codeHash = crypto.createHash("sha256").update(exchangeCode).digest("hex")
-    await prisma.sEBExchangeCode.create({
-      data: {
-        codeHash,
-        userId,
-        examId,
-        examWindowId: windowId,
-        expiresAt: new Date(Date.now() + 10 * 60 * 1000),
-      }
-    })
     const frontUrl = `${FRONTEND_URL1}/${examRoute}/${examId}?windowId=${windowId}&sebExchange=${exchangeCode}`
 
     // Construir parámetros para el builder
@@ -96,12 +90,22 @@ const ExamStartRoute = (prisma: PrismaClient) => {
       token: exchangeCode,
       frontUrl,
       backendUrl: BACKEND_URL,
-      // Sin contraseñas acá: buildSEBXml usa las configuradas en la ventana
-      // (sebQuitPassword / sebSettingsPassword, por defecto "12345").
+      // Las contraseñas se toman de la configuración segura de esta ventana.
     }
 
     // Construir el XML usando la configuración de la base de datos
     const sebPlist = buildSEBXml(params, sebSettings)
+    const configKey = configKeyFromSEBXml(sebPlist)
+    await prisma.sEBExchangeCode.create({
+      data: {
+        codeHash,
+        configKey,
+        userId,
+        examId,
+        examWindowId: windowId,
+        expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+      }
+    })
 
     const fileName = `examen_${examId}_${windowId}_${crypto.randomUUID()}.seb`
     const fileId = crypto.randomBytes(32).toString("hex")
@@ -121,13 +125,32 @@ const ExamStartRoute = (prisma: PrismaClient) => {
   router.post("/exchange", async (req: Request, res: Response) => {
     const code = typeof req.body.code === "string" ? req.body.code.trim() : ""
     if (!/^[a-f0-9]{64}$/i.test(code)) {
+      if (process.env.NODE_ENV !== "production") {
+        console.warn("[SEB exchange] rejected: invalid code format")
+      }
       return res.status(400).json({ error: "Código de sesión inválido" })
     }
 
     const codeHash = crypto.createHash("sha256").update(code).digest("hex")
     const exchange = await prisma.sEBExchangeCode.findUnique({ where: { codeHash } })
     if (!exchange || exchange.usedAt || exchange.expiresAt <= new Date()) {
+      if (process.env.NODE_ENV !== "production") {
+        const reason = !exchange ? "unknown code" : exchange.usedAt ? "code already used" : "code expired"
+        console.warn(`[SEB exchange] rejected: ${reason}`)
+      }
       return res.status(403).json({ error: "El código venció o ya fue utilizado" })
+    }
+
+    const configKeyHash = req.get("X-SafeExamBrowser-ConfigKeyHash")
+    if (!isValidSEBRequestHash(
+      sebRequestUrl(req),
+      exchange.configKey,
+      configKeyHash
+    )) {
+      if (process.env.NODE_ENV !== "production") {
+        console.warn(`[SEB exchange] rejected: ${configKeyHash ? "config key hash mismatch" : "config key hash header missing"}`)
+      }
+      return res.status(403).json({ error: "La configuración de Safe Exam Browser no es válida" })
     }
 
     const now = new Date()
@@ -136,6 +159,9 @@ const ExamStartRoute = (prisma: PrismaClient) => {
       data: { usedAt: now },
     })
     if (exchanged.count !== 1) {
+      if (process.env.NODE_ENV !== "production") {
+        console.warn("[SEB exchange] rejected: concurrent or expired code")
+      }
       return res.status(409).json({ error: "El código ya está siendo utilizado" })
     }
 
@@ -164,9 +190,13 @@ const ExamStartRoute = (prisma: PrismaClient) => {
       email: user.email,
       nombre: user.nombre,
       rol: user.rol,
+      sebExchangeCodeId: exchange.id,
     })
     res.setHeader("Cache-Control", "no-store")
     res.json({ token, user })
+    if (process.env.NODE_ENV !== "production") {
+      console.info("[SEB exchange] accepted")
+    }
   })
 
   // POST /exam-start/test-download - .seb de prueba con la configuración del formulario

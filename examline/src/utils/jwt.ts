@@ -16,6 +16,7 @@ export interface JWTPayload {
   email: string;
   nombre: string;
   rol: string;
+  sebExchangeCodeId?: string;
 }
 
 export const generateToken = (payload: JWTPayload): string => {
@@ -43,8 +44,16 @@ export const verifyToken = (token: string): JWTPayload | null => {
 };
 
 export const refreshToken = (payload: JWTPayload): string => {
-  // Create a new token with the same payload but fresh expiry
-  return generateToken(payload);
+  const refreshedPayload: JWTPayload = {
+    userId: payload.userId,
+    email: payload.email,
+    nombre: payload.nombre,
+    rol: payload.rol,
+  };
+  if (payload.sebExchangeCodeId) {
+    refreshedPayload.sebExchangeCodeId = payload.sebExchangeCodeId;
+  }
+  return generateToken(refreshedPayload);
 };
 
 /**

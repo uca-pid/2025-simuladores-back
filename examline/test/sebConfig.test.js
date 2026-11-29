@@ -1,0 +1,78 @@
+import crypto from "crypto";
+import {
+  buildSEBXml,
+  configKeyFromSEBXml,
+  isValidSEBRequestHash,
+  sebRequestHash,
+  sebSettingsDesde,
+} from "../src/services/sebConfig.service.ts";
+
+const plist = (originatorVersion, settingValue) => `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>originatorVersion</key><string>${originatorVersion}</string>
+  <key>sendBrowserExamKey</key><true/>
+  <key>startURL</key><string>https://examline.test/start?code=abc&amp;mode=exam</string>
+  <key>unsafeMode</key><false/>
+  <key>additionalResources</key><array/>
+  <key>browserViewMode</key><integer>${settingValue}</integer>
+</dict></plist>`;
+
+describe("SEB Config Key", () => {
+  it("calculates a stable key from the plist settings", () => {
+    const xml = plist("first-version", 1);
+    const settingsJSON = '{"additionalResources":[],"browserViewMode":1,"sendBrowserExamKey":true,"startURL":"https://examline.test/start?code=abc&mode=exam","unsafeMode":false}';
+    const expected = crypto.createHash("sha256").update(settingsJSON).digest("hex");
+
+    expect(configKeyFromSEBXml(xml)).toBe(expected);
+    expect(configKeyFromSEBXml(plist("another-version", 1))).toBe(expected);
+  });
+
+  it("uses SEB's invariant ordering for keys that differ only by case", () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+  <key>URLFilterEnable</key><true/>
+  <key>urlFilterEnable</key><false/>
+</dict></plist>`;
+    const expectedJSON = '{"urlFilterEnable":false,"URLFilterEnable":true}';
+    const expected = crypto.createHash("sha256").update(expectedJSON).digest("hex");
+
+    expect(configKeyFromSEBXml(xml)).toBe(expected);
+  });
+
+  it("validates the Config Key hash against the complete request URL", () => {
+    const configKey = "a".repeat(64);
+    const requestUrl = "https://examline.test/api/exam-attempts/start?windowId=9";
+    const requestHash = sebRequestHash(requestUrl, configKey);
+
+    expect(isValidSEBRequestHash(requestUrl, configKey, requestHash)).toBe(true);
+    expect(isValidSEBRequestHash(`${requestUrl}&other=1`, configKey, requestHash)).toBe(false);
+    expect(isValidSEBRequestHash(requestUrl, "", requestHash)).toBe(false);
+  });
+
+  it("uses an app-owned quit URL and generates non-default passwords", () => {
+    const settings = sebSettingsDesde({});
+
+    expect(settings.quitUrl).toBe(
+      process.env.SEB_QUIT_URL || process.env.FRONTEND_URL || "http://localhost:3000/"
+    );
+    expect(settings.quitPassword).not.toBe("12345");
+    expect(settings.settingsPassword).not.toBe("12345");
+    expect(settings.quitPassword).not.toBe(settings.settingsPassword);
+    expect(settings.quitPassword.length).toBeGreaterThanOrEqual(32);
+  });
+
+  it("calculates a key for the complete generated SEB configuration", () => {
+    const xml = buildSEBXml(
+      {
+        examId: 1,
+        windowId: 2,
+        token: "one-time-code",
+        frontUrl: "https://examline.test/exam?windowId=2",
+        backendUrl: "https://api.examline.test",
+      },
+      sebSettingsDesde({})
+    );
+
+    expect(configKeyFromSEBXml(xml)).toMatch(/^[a-f0-9]{64}$/);
+  });
+});

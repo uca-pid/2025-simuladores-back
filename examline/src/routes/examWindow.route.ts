@@ -1,5 +1,6 @@
 import { type PrismaClient } from "@prisma/client";
 import { Router } from "express";
+import crypto from "crypto";
 import { authenticateToken, requireRole } from "../middleware/auth.ts";
 import {
   parseLocalDate,
@@ -50,6 +51,8 @@ const sebBooleanFields = [
 
 const sebNumberFields = ["sebKioskMode", "sebBrowserViewMode", "sebClipboardPolicy"] as const;
 const sebStringFields = ["sebQuitUrl", "sebQuitPassword", "sebSettingsPassword"] as const;
+const DEFAULT_SEB_QUIT_URL = process.env.SEB_QUIT_URL || process.env.FRONTEND_URL || "http://localhost:3000/";
+const MIN_SEB_PASSWORD_LENGTH = 16;
 
 /** Toma del body solo los campos de SEB presentes, con su tipo correcto. */
 function getSEBSettings(body: Record<string, any>) {
@@ -72,6 +75,20 @@ function getSEBSettings(body: Record<string, any>) {
   }
 
   return settings;
+}
+
+function getSharedSEBSettings(settings: Record<string, boolean | number | string>) {
+  const shared: Record<string, boolean | number | string> = {};
+  for (const [field, value] of Object.entries(settings)) {
+    if (!sebStringFields.includes(field as typeof sebStringFields[number])) {
+      shared[field] = value;
+    }
+  }
+  return shared;
+}
+
+function generateSEBPassword() {
+  return crypto.randomBytes(24).toString("base64url");
 }
 
 const ExamWindowRoute = (prisma: PrismaClient) => {
@@ -142,6 +159,18 @@ const ExamWindowRoute = (prisma: PrismaClient) => {
             .json({ error: "El cupo máximo debe ser mayor a 0" });
         }
 
+        const sebSettings = getSEBSettings(req.body);
+        for (const field of ["sebQuitPassword", "sebSettingsPassword"] as const) {
+          if (typeof sebSettings[field] === "string" && sebSettings[field].length < MIN_SEB_PASSWORD_LENGTH) {
+            return res.status(400).json({ error: "Las contraseñas de SEB deben tener al menos 16 caracteres" });
+          }
+        }
+        if (Boolean(usaSEB)) {
+          if (!sebSettings.sebQuitUrl) sebSettings.sebQuitUrl = DEFAULT_SEB_QUIT_URL;
+          if (!sebSettings.sebQuitPassword) sebSettings.sebQuitPassword = generateSEBPassword();
+          if (!sebSettings.sebSettingsPassword) sebSettings.sebSettingsPassword = generateSEBPassword();
+        }
+
         // Preparar datos para la creación
         const codigo = await generateUniqueExamWindowCode(prisma);
 
@@ -156,17 +185,17 @@ const ExamWindowRoute = (prisma: PrismaClient) => {
           usaSEB: Boolean(usaSEB),
           kioskMode: kioskMode,
           modoAvanceParte: modoAvanceParte || 'libre',
-          ...getSEBSettings(req.body),
+          ...sebSettings,
           codigoParte: modoAvanceParte === 'codigo' ? generateCodigoParte() : null,
           estado: isSinTiempo ? 'programada' : 'programada'
         };
 
-        // La configuración SEB pertenece al examen. Se guarda en Exam y se
-        // replica a la ventana para mantener compatibilidad con clientes viejos.
+        // Las restricciones se comparten por examen; la URL y las contraseñas
+        // se mantienen en cada ventana.
         const examSEBData: any = {
           usaSEB: Boolean(usaSEB),
           kioskMode: kioskMode !== undefined ? Number(kioskMode) : 0,
-          ...getSEBSettings(req.body),
+          ...getSharedSEBSettings(sebSettings),
         };
         await prisma.exam.update({
           where: { id: examIdNumber },
@@ -257,7 +286,7 @@ router.get('/por-codigo/:codigo', authenticateToken, requireRole(['student']), a
 
     const examWindow = await prisma.examWindow.findUnique({
       where: { codigo },
-      omit: { codigoParte: true },
+      omit: { codigoParte: true, sebQuitPassword: true, sebSettingsPassword: true },
       include: {
         exam: {
           select: {
@@ -376,7 +405,7 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
 
     const examWindows = await prisma.examWindow.findMany({
       where: whereClause,
-      omit: { codigoParte: true },
+      omit: { codigoParte: true, sebQuitPassword: true, sebSettingsPassword: true },
       include: {
         exam: {
           select: {
@@ -453,17 +482,35 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
       if (usaSEB !== undefined) updateData.usaSEB = Boolean(usaSEB);
       if (sinTiempo !== undefined) updateData.sinTiempo = Boolean(sinTiempo);
       if (kioskMode !== undefined) updateData.kioskMode = Number(kioskMode);
-      Object.assign(updateData, getSEBSettings(req.body));
+      const submittedSEBSettings = getSEBSettings(req.body);
+      for (const field of ["sebQuitPassword", "sebSettingsPassword"] as const) {
+        if (typeof submittedSEBSettings[field] === "string" && submittedSEBSettings[field].length < MIN_SEB_PASSWORD_LENGTH) {
+          return res.status(400).json({ error: "Las contraseñas de SEB deben tener al menos 16 caracteres" });
+        }
+      }
+      Object.assign(updateData, submittedSEBSettings);
+
+      const usaSEBEnabled = usaSEB !== undefined ? Boolean(usaSEB) : existingWindow.usaSEB;
+      if (usaSEBEnabled) {
+        if (!existingWindow.sebQuitUrl && !submittedSEBSettings.sebQuitUrl) {
+          updateData.sebQuitUrl = DEFAULT_SEB_QUIT_URL;
+        }
+        if (!existingWindow.sebQuitPassword && !submittedSEBSettings.sebQuitPassword) {
+          updateData.sebQuitPassword = generateSEBPassword();
+        }
+        if (!existingWindow.sebSettingsPassword && !submittedSEBSettings.sebSettingsPassword) {
+          updateData.sebSettingsPassword = generateSEBPassword();
+        }
+      }
       if (modoAvanceParte !== undefined) {
         if (!MODOS_AVANCE_PARTE.includes(modoAvanceParte)) {
           return res.status(400).json({ error: 'Modo de avance entre partes inválido' });
         }
 
-        const submittedSEBSettings = getSEBSettings(req.body);
         const examSEBData: any = {};
         if (usaSEB !== undefined) examSEBData.usaSEB = Boolean(usaSEB);
         if (kioskMode !== undefined) examSEBData.kioskMode = Number(kioskMode);
-        Object.assign(examSEBData, submittedSEBSettings);
+        Object.assign(examSEBData, getSharedSEBSettings(submittedSEBSettings));
 
         if (Object.keys(examSEBData).length > 0) {
           await prisma.exam.update({
