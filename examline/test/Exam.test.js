@@ -142,6 +142,25 @@ describe('ExamRoute tests', () => {
     });
   });
 
+  it('POST /create rechaza un sorteo por dificultad con 0 preguntas en total', async () => {
+    const res = await request(app)
+      .post('/exams/create')
+      .send({
+        titulo: 'MC',
+        partes: [{
+          orden: 1,
+          tipo: 'multiple_choice',
+          cantidadFaciles: 0,
+          cantidadMedias: 0,
+          cantidadDificiles: 0,
+          preguntas: [{ texto: 'P1', tipo: 'true_false', dificultad: 'media', opciones: ['V', 'F'], correcta: 0 }],
+        }],
+      });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body.error).toMatch(/al menos una pregunta/);
+  });
+
   it('POST /create rechaza un test case con puntos vacíos', async () => {
     const res = await request(app)
       .post('/exams/create')

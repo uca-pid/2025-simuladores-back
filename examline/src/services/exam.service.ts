@@ -229,6 +229,14 @@ function validatePart(parte: any, index: number): ExamValidationError | null {
           return { status: 400, error: `Parte ${index + 1}: pediste sortear ${n} pregunta(s) de dificultad '${nivel}' pero el pool solo tiene ${counts[nivel]}` };
         }
       }
+
+      // Con el sorteo por dificultad, las tres cantidades en 0 dejarían la parte
+      // vacía para todos los alumnos.
+      const usaSorteoPorDificultad = cantidadPreguntas === undefined || cantidadPreguntas === null;
+      const totalPedido = pedidos.reduce((acc, [, cantidad]) => acc + (cantidad ?? 0), 0);
+      if (usaSorteoPorDificultad && totalPedido < 1) {
+        return { status: 400, error: `Parte ${index + 1}: el sorteo por dificultad tiene que incluir al menos una pregunta` };
+      }
     }
   }
 
