@@ -93,6 +93,20 @@ describe('UserRoute tests', () => {
     expect(res.body).toHaveProperty('rol', 'student');
   });
 
+  it('POST /users/signup ignora rol del body y siempre crea alumnos (ticket #47)', async () => {
+    prismaMock.user.findUnique.mockResolvedValue(null);
+    prismaMock.user.create.mockResolvedValue({ id: 3, nombre: 'X', email: 'x@b.com', rol: 'student' });
+
+    for (const rol of ['professor', 'system', 'admin']) {
+      const res = await request(app).post('/users/signup').send({ nombre: 'X', email: 'x@b.com', password: '123', rol });
+      expect(res.statusCode).toBe(201);
+    }
+
+    for (const [args] of prismaMock.user.create.mock.calls) {
+      expect(args.data.rol).toBe('student');
+    }
+  });
+
   it('POST /users/signup should return 400 if email exists', async () => {
     prismaMock.user.findUnique.mockResolvedValue({ id: 1, email: 'a@b.com' });
     const res = await request(app).post('/users/signup').send({ nombre: 'Juan', email: 'a@b.com', password: '123' });
@@ -126,6 +140,8 @@ describe('UserRoute tests', () => {
 
   // ================= POST /refresh-token =================
   it('POST /refresh-token should return new token', async () => {
+    // El endpoint relee el usuario de la base antes de renovar (ticket #57)
+    prismaMock.user.findUnique.mockResolvedValue({ id: 1, nombre: 'Test', email: 'test@test.com', rol: 'professor' });
     const res = await request(app).post('/users/refresh-token');
     expect(res.statusCode).toBe(200);
     expect(res.body).toHaveProperty('token', 'refreshedToken');

@@ -39,23 +39,13 @@ const UserRoute = (prisma: PrismaClient) => {
 
 // Registrar usuario
   router.post("/signup", signupRateLimit, async (req, res) => {
-    const { nombre, email, password, rol } = req.body;
+    // El rol NO se toma del body: el registro público siempre crea alumnos.
+    // Los profesores se dan de alta con `npm run promote-professor -- <email>`
+    // (scripts/promoteProfessor.ts). Antes se aceptaba rol: "professor" del
+    // body, y cualquiera podía crearse una cuenta de profesor (ticket #47).
+    const { nombre, email, password } = req.body;
 
     try {
-      // 🔒 Bloquear explícitamente system
-      if (rol === "system") {
-        return res.status(403).json({
-          error: "No se puede crear un usuario system",
-        });
-      }
-
-      // ✅ Solo roles permitidos
-      const allowedRoles = ["student", "professor"] as const;
-
-      const finalRole = allowedRoles.includes(rol)
-        ? rol
-        : "student"; // default seguro
-
       const existingUser = await prisma.user.findUnique({ where: { email } });
       if (existingUser) {
         return res.status(400).json({ error: "El email ya está registrado." });
@@ -69,7 +59,7 @@ const UserRoute = (prisma: PrismaClient) => {
           nombre,
           email,
           password: doubleHashedPassword,
-          rol: finalRole,
+          rol: "student",
         },
         select: { id: true, nombre: true, email: true, rol: true },
       });
