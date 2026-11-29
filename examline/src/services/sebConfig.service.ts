@@ -107,7 +107,9 @@ export async function getExamWindowSEBSettings(
     return null;
   }
 
-  return sebSettingsDesde(examWindow);
+  // La configuración pertenece al examen: todas las ventanas usan esta fuente.
+  // window/exam conserva campos legacy para compatibilidad con registros existentes.
+  return sebSettingsDesde(examWindow.exam);
 }
 
 /**

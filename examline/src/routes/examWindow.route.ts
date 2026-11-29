@@ -161,6 +161,18 @@ const ExamWindowRoute = (prisma: PrismaClient) => {
           estado: isSinTiempo ? 'programada' : 'programada'
         };
 
+        // La configuración SEB pertenece al examen. Se guarda en Exam y se
+        // replica a la ventana para mantener compatibilidad con clientes viejos.
+        const examSEBData: any = {
+          usaSEB: Boolean(usaSEB),
+          kioskMode: kioskMode !== undefined ? Number(kioskMode) : 0,
+          ...getSEBSettings(req.body),
+        };
+        await prisma.exam.update({
+          where: { id: examIdNumber },
+          data: examSEBData,
+        });
+
         // Solo agregar fecha y duración si no es sin tiempo
         if (!isSinTiempo) {
           const fechaInicioDate = parseLocalDate(fechaInicio);
@@ -420,7 +432,8 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
           exam: {
             profesorId: req.user!.userId
           }
-        }
+        },
+        include: { exam: true }
       });
 
       if (!existingWindow) {
@@ -444,6 +457,26 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
       if (modoAvanceParte !== undefined) {
         if (!MODOS_AVANCE_PARTE.includes(modoAvanceParte)) {
           return res.status(400).json({ error: 'Modo de avance entre partes inválido' });
+        }
+
+        const submittedSEBSettings = getSEBSettings(req.body);
+        const examSEBData: any = {};
+        if (usaSEB !== undefined) examSEBData.usaSEB = Boolean(usaSEB);
+        if (kioskMode !== undefined) examSEBData.kioskMode = Number(kioskMode);
+        Object.assign(examSEBData, submittedSEBSettings);
+
+        if (Object.keys(examSEBData).length > 0) {
+          await prisma.exam.update({
+            where: { id: existingWindow.examId },
+            data: examSEBData,
+          });
+
+          // Mantener las ventanas sincronizadas con el examen para compatibilidad
+          // con respuestas y clientes que todavía lean estos campos desde window.
+          await prisma.examWindow.updateMany({
+            where: { examId: existingWindow.examId },
+            data: examSEBData,
+          });
         }
         updateData.modoAvanceParte = modoAvanceParte;
         if (modoAvanceParte === 'codigo' && !existingWindow.codigoParte) {

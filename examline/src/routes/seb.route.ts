@@ -12,7 +12,7 @@ import {
   type ExamWindowSEBSettings
 } from "../services/sebConfig.service"
 import { authenticateToken, requireOwnership, requireRole } from "../middleware/auth"
-import { generateSEBPreviewToken, verifySEBPreviewToken } from "../utils/jwt"
+import { generateSEBPreviewToken, verifySEBPreviewToken, verifyToken } from "../utils/jwt"
 import { getExamForSEBPreview } from "../services/exam.service"
 
 // Los .seb de prueba quedan públicos en /examenes con un token de vista previa
@@ -29,6 +29,16 @@ function borrarPruebasViejas(carpeta: string) {
   }
 }
 
+function borrarArchivosExamenViejos(carpeta: string) {
+  for (const archivo of fs.readdirSync(carpeta)) {
+    if (!archivo.startsWith("examen_") || !archivo.endsWith(".seb")) continue
+    const ruta = path.join(carpeta, archivo)
+    if (Date.now() - fs.statSync(ruta).mtimeMs > 2 * VIDA_ARCHIVO_PRUEBA_MS) {
+      fs.unlinkSync(ruta)
+    }
+  }
+}
+
 const ExamStartRoute = (prisma: PrismaClient) => {
   const router = Router()
   const FRONTEND_URL1 = process.env.FRONTEND_URL || "http://localhost:3000"
@@ -37,10 +47,19 @@ const ExamStartRoute = (prisma: PrismaClient) => {
   // Ruta para descargar el .seb dinámico
   router.get("/download/:examId/:windowId/:token", async (req: Request, res: Response) => {
     const { examId, windowId, token } = req.params
+    const decodedToken = verifyToken(token)
+
+    if (!decodedToken) {
+      return res.status(403).json({ error: "Token inválido o expirado" })
+    }
+    if (decodedToken.rol !== 'student') {
+      return res.status(403).json({ error: "Solo los alumnos pueden iniciar un examen" })
+    }
 
     // Validar que el examen exista en la base de datos
     const exam = await prisma.exam.findUnique({
-      where: { id: Number(examId) }
+      where: { id: Number(examId) },
+      include: { partes: { select: { tipo: true }, take: 1 } }
     })
 
     if (!exam) return res.status(404).json({ error: "Examen no encontrado" })
@@ -49,6 +68,21 @@ const ExamStartRoute = (prisma: PrismaClient) => {
     })
 
     if (!examWindow) return res.status(404).json({ error: "Ventana de examen no encontrada" })
+    if (examWindow.examId !== exam.id) {
+      return res.status(403).json({ error: "La ventana no corresponde a este examen" })
+    }
+
+    const inscription = await prisma.inscription.findUnique({
+      where: {
+        userId_examWindowId: {
+          userId: decodedToken.userId,
+          examWindowId: examWindow.id
+        }
+      }
+    })
+    if (!inscription || inscription.cancelledAt) {
+      return res.status(403).json({ error: "No estás inscrito en esta ventana" })
+    }
 
     // Obtener configuración de SEB desde la base de datos
     const sebSettings = await getExamWindowSEBSettings(prisma, Number(windowId))
@@ -57,7 +91,10 @@ const ExamStartRoute = (prisma: PrismaClient) => {
       return res.status(500).json({ error: "Error al obtener configuración de SEB" })
     }
 
-    const frontUrl = `${FRONTEND_URL1}/exam-attempt/${examId}?windowId=${windowId}&token=${token}`;
+    const examRoute = exam.tipo === 'programming' || exam.partes[0]?.tipo === 'programming'
+      ? 'programming-exam'
+      : 'exam-attempt'
+    const frontUrl = `${FRONTEND_URL1}/${examRoute}/${examId}?windowId=${windowId}&token=${encodeURIComponent(token)}`
 
     // Construir parámetros para el builder
     const params: SEBConfigParams = {
@@ -76,7 +113,9 @@ const ExamStartRoute = (prisma: PrismaClient) => {
     // Carpeta donde se guardarán los .seb
   const examsFolder = path.join(process.cwd(), "examenes");
   if (!fs.existsSync(examsFolder)) fs.mkdirSync(examsFolder);
-   const fileName = `examen_${examId}.seb`;
+   borrarPruebasViejas(examsFolder)
+   borrarArchivosExamenViejos(examsFolder)
+   const fileName = `examen_${examId}_${windowId}_${crypto.randomUUID()}.seb`;
     const filePath = path.join(examsFolder, fileName);
 
     // Guardar el .seb en la carpeta
