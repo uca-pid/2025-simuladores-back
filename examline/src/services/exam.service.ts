@@ -135,6 +135,14 @@ function validatePregunta(pregunta: any, partIndex: number, pIndex: number): Exa
   return null;
 }
 
+/** Guarda los puntos de cada test case como número (el front los manda como texto). */
+function normalizarTestCases(testCases: any): any[] {
+  if (!Array.isArray(testCases)) return [];
+  return testCases.map((tc: any) =>
+    tc?.puntos !== undefined && tc?.puntos !== null ? { ...tc, puntos: Number(tc.puntos) } : tc
+  );
+}
+
 function validatePart(parte: any, index: number): ExamValidationError | null {
   const {
     tipo,
@@ -175,6 +183,16 @@ function validatePart(parte: any, index: number): ExamValidationError | null {
       : [];
     if (testCasesValidos.length === 0) {
       return { status: 400, error: `Parte ${index + 1}: se requiere al menos un test case con el output esperado completo` };
+    }
+
+    // Mismo criterio que el puntaje de las preguntas: si se indica, tiene que
+    // ser un número mayor a 0 (un campo vacío llega como "" y rompe la suma).
+    const tcConPuntosInvalidos = testCases.findIndex((tc: any) =>
+      tc?.puntos !== undefined && tc?.puntos !== null &&
+      (String(tc.puntos).trim() === '' || !Number.isFinite(Number(tc.puntos)) || Number(tc.puntos) <= 0)
+    );
+    if (tcConPuntosInvalidos !== -1) {
+      return { status: 400, error: `Parte ${index + 1}, test case ${tcConPuntosInvalidos + 1}: los puntos deben ser un número mayor a 0` };
     }
   } else if (tipo === 'multiple_choice') {
     if (!preguntas || preguntas.length === 0) {
@@ -283,7 +301,7 @@ export async function createExam(
           ? parte.datasetFiles.filter((f: any) => f?.url && f?.nombre)
           : null;
         partData.codigoInicial = parte.codigoInicial || '';
-        partData.testCases = parte.testCases || [];
+        partData.testCases = normalizarTestCases(parte.testCases);
         partData.solucionReferencia = parte.solucionReferencia || null;
       } else if (parte.tipo === 'multiple_choice') {
         const poolDefinido = [parte.cantidadFaciles, parte.cantidadMedias, parte.cantidadDificiles, parte.cantidadPreguntas]
@@ -778,7 +796,7 @@ export async function updateExam(
             ? parte.datasetFiles.filter((f: any) => f?.url && f?.nombre)
             : null;
           partData.codigoInicial = parte.codigoInicial || '';
-          partData.testCases = parte.testCases || [];
+          partData.testCases = normalizarTestCases(parte.testCases);
           partData.solucionReferencia = parte.solucionReferencia || null;
         } else if (parte.tipo === 'multiple_choice') {
           const poolDefinido = [parte.cantidadFaciles, parte.cantidadMedias, parte.cantidadDificiles, parte.cantidadPreguntas]

@@ -137,6 +137,49 @@ describe('ExamRoute tests', () => {
     expect(prismaMock.examFile.upsert).toHaveBeenCalled();
   });
 
+  it('POST /create rechaza un test case con puntos vacíos', async () => {
+    const res = await request(app)
+      .post('/exams/create')
+      .send({
+        titulo: 'Prog Exam',
+        partes: [{
+          orden: 1,
+          tipo: 'programming',
+          lenguajeProgramacion: 'python',
+          enunciadoProgramacion: 'Do something',
+          testCases: [
+            { description: 'a', input: '', expectedOutput: 'hi', puntos: 1 },
+            { description: 'b', input: '', expectedOutput: 'hi', puntos: '' },
+          ],
+        }],
+      });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body.error).toMatch(/test case 2: los puntos/);
+  });
+
+  it('POST /create guarda los puntos de los test cases como número', async () => {
+    prismaMock.exam.create.mockResolvedValue({ id: 2, profesorId: 1 });
+    prismaMock.examPart.create.mockResolvedValue({ id: 20 });
+    prismaMock.exam.findUniqueOrThrow.mockResolvedValue({ id: 2, profesorId: 1, partes: [] });
+
+    const res = await request(app)
+      .post('/exams/create')
+      .send({
+        titulo: 'Prog Exam',
+        partes: [{
+          orden: 1,
+          tipo: 'programming',
+          lenguajeProgramacion: 'python',
+          enunciadoProgramacion: 'Do something',
+          testCases: [{ description: 'a', input: '', expectedOutput: 'hi', puntos: '2.5' }],
+        }],
+      });
+
+    expect(res.statusCode).toBe(201);
+    expect(JSON.stringify(prismaMock.examPart.create.mock.calls)).toContain('"puntos":2.5');
+  });
+
   // ================= GET / =================
   it('GET / should return exams for professor', async () => {
     prismaMock.exam.findMany.mockResolvedValue([{ id: 1, titulo: 'Exam1', partes: [] }]);

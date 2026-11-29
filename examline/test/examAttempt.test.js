@@ -351,3 +351,29 @@ describe("advancePart con pool sorteado", () => {
   });
 });
 
+describe("puntos de los test cases", () => {
+  it("un valor vacío, en 0 o inválido vale 1", async () => {
+    const { puntosDeTestCase } = await import("../src/services/examAttempt.service.ts");
+
+    expect(puntosDeTestCase({ puntos: 3 })).toBe(3);
+    expect(puntosDeTestCase({ puntos: "2.5" })).toBe(2.5);
+    expect(puntosDeTestCase({ puntos: "" })).toBe(1);
+    expect(puntosDeTestCase({ puntos: 0 })).toBe(1);
+    expect(puntosDeTestCase({})).toBe(1);
+  });
+
+  it("con puntos 1, \"\" y 1 la nota se calcula con números, no concatenando", async () => {
+    const { evaluateProgrammingTestCases } = await import("../src/services/examAttempt.service.ts");
+    // El mock de ejecución devuelve siempre output "": pasan los test cases que esperan ""
+    const testCases = [
+      { description: "a", expectedOutput: "", puntos: 1 },
+      { description: "b", expectedOutput: "otra cosa", puntos: "" },
+      { description: "c", expectedOutput: "", puntos: 1 },
+    ];
+
+    const { puntaje } = await evaluateProgrammingTestCases("print()", "python", testCases);
+
+    expect(puntaje).toBeCloseTo(66.67, 2);
+  });
+});
+

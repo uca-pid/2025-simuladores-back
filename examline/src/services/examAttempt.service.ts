@@ -196,6 +196,16 @@ export async function findOrCreateAttempt(
 }
 
 /**
+ * Puntos que vale un test case. Los exámenes guardados antes de validar este
+ * campo pueden tener `puntos` vacío (""), en 0 o como texto: si no es un número
+ * mayor a 0, el test vale 1 (así "" no concatena strings en la suma).
+ */
+export function puntosDeTestCase(testCase: { puntos?: unknown }): number {
+  const puntos = Number(testCase?.puntos);
+  return Number.isFinite(puntos) && puntos > 0 ? puntos : 1;
+}
+
+/**
  * Ejecuta los test cases de un examen de programación contra el código enviado y devuelve
  * el puntaje (porcentaje de tests pasados) junto con el detalle de cada test.
  */
@@ -209,7 +219,7 @@ export async function evaluateProgrammingTestCases(
   const codeExecutionService = new CodeExecutionService();
 
   let puntosObtenidos = 0;
-  const totalPuntos = testCases.reduce((acc, tc) => acc + (tc.puntos ?? 1), 0);
+  const totalPuntos = testCases.reduce((acc, tc) => acc + puntosDeTestCase(tc), 0);
   const testResults: any[] = [];
 
   for (const testCase of testCases) {
@@ -230,7 +240,7 @@ export async function evaluateProgrammingTestCases(
       const passed = actualOutput === expectedOutput && result.exitCode === 0;
 
       if (passed) {
-        puntosObtenidos += testCase.puntos ?? 1;
+        puntosObtenidos += puntosDeTestCase(testCase);
       }
 
       testResults.push({
