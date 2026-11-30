@@ -1,12 +1,15 @@
 import { Router } from 'express';
 import { PrismaClient } from '@prisma/client';
 import { authenticateToken, requireRole } from '../middleware/auth';
-import CodeExecutionService from '../services/codeExecution.service.ts';
+import CodeExecutionService, { requiereEjecucionDisponible } from '../services/codeExecution.service.ts';
 import { loadExamDatasets } from '../services/exam.service.ts';
 
 const CodeExecutionRoute = (prisma: PrismaClient) => {
   const router = Router();
   const codeExecutionService = new CodeExecutionService();
+
+  // En producción con EJECUCION_CODIGO=local todas estas rutas responden 503 (ticket #44)
+  router.use(requiereEjecucionDisponible);
 
   /**
    * POST /code-execution/run

@@ -234,6 +234,7 @@ export async function evaluateProgrammingTestCases(
         executionTime: result.executionTime
       });
     } catch (error: any) {
+      if (error?.name === 'EjecucionNoDisponibleError') throw error;
       console.error('Error ejecutando test case:', error);
       testResults.push({
         description: testCase.description || 'Test sin descripción',
@@ -313,8 +314,14 @@ export async function prepareProgrammingFinishData(
   const codigoParaEvaluar = mainFile.content || '';
   const updateData: any = { codigoProgramacion: codigoParaEvaluar };
 
-  // Evaluación automática con test cases
-  if (exam.testCases && Array.isArray(exam.testCases) && exam.testCases.length > 0) {
+  // Evaluación automática con test cases. Si la ejecución no está disponible
+  // (producción con EJECUCION_CODIGO=local, ticket #44) no se corren los tests:
+  // el intento queda sin puntaje automático para que el profesor lo corrija a
+  // mano, en vez de ponerle 0 por un problema del servidor.
+  const { ejecucionDisponible } = await import('./codeExecution.service.ts');
+  if (!ejecucionDisponible()) {
+    console.warn(`Corrección automática omitida (ejecución de código no disponible): examen ${attempt.examId}, alumno ${attempt.userId}`);
+  } else if (exam.testCases && Array.isArray(exam.testCases) && exam.testCases.length > 0) {
     // Los datasets de la parte (CSV/TXT) se dejan junto al código del alumno
     // para que open("archivo.csv") funcione igual que durante el examen.
     const datasets = await loadExamDatasets(exam);

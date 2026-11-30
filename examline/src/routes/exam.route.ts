@@ -3,7 +3,7 @@ import { Router } from "express";
 import multer from "multer";
 import { v2 as cloudinary } from "cloudinary";
 import { authenticateToken, requireRole, requireOwnership } from "../middleware/auth.ts";
-import CodeExecutionService from "../services/codeExecution.service.ts";
+import CodeExecutionService, { requiereEjecucionDisponible } from "../services/codeExecution.service.ts";
 import {
   createExam,
   getExamsForUser,
@@ -297,7 +297,7 @@ const ExamRoute = (prisma: PrismaClient) => {
 
   // POST /exams/parts/:partId/test-solution (protected - professors only)
   // Ejecuta tests contra código temporal o solución de referencia
-  router.post("/parts/:partId/test-solution", authenticateToken, requireRole(['professor']), async (req, res) => {
+  router.post("/parts/:partId/test-solution", authenticateToken, requireRole(['professor']), requiereEjecucionDisponible, async (req, res) => {
     try {
       const partId = parseInt(req.params.partId);
       const { code, useReferenceSolution } = req.body;
@@ -328,7 +328,7 @@ const ExamRoute = (prisma: PrismaClient) => {
 
   // POST /exams/test-solution-preview (protected - professors only)
   // Ejecuta tests contra código durante la creación del examen (sin examen guardado)
-  router.post("/test-solution-preview", authenticateToken, requireRole(['professor']), async (req, res) => {
+  router.post("/test-solution-preview", authenticateToken, requireRole(['professor']), requiereEjecucionDisponible, async (req, res) => {
     try {
       const { code, language, testCases, datasetFiles } = req.body;
 

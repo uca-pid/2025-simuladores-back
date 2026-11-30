@@ -70,13 +70,36 @@ which podman   # anotá la ruta
 
 ## 6. Activar el sandbox en el backend
 
-La ejecución en contenedores se activa con una variable de entorno (si no
-está, el backend ejecuta el código en el mismo servidor, que es lo que se usa
-en Render, donde no se pueden correr contenedores):
+La ejecución en contenedores se activa con una variable de entorno:
 
 ```bash
 EJECUCION_CODIGO=podman
 ```
+
+Si no está definida, el modo es `local`: el backend ejecuta el código del
+alumno en el mismo servidor, como proceso hijo.
+
+> **⚠️ El modo `local` es inseguro y sólo sirve para desarrollo.** El código
+> del alumno corre con el mismo usuario y en la misma máquina que el backend,
+> con red y con acceso al filesystem. Limpiar el entorno del proceso hijo, el
+> `ulimit` y el timeout no lo aíslan: el alumno puede leer las variables del
+> servidor (`DATABASE_URL`, `JWT_SECRET`, `CLOUDINARY_URL`) desde
+> `/proc/<pid del backend>/environ`, listar y modificar los directorios de
+> otras ejecuciones, dejar procesos vivos con `setsid` o tirar el servidor con
+> una fork bomb (ticket #44).
+>
+> Por eso, **en producción** (`NODE_ENV=production`, o corriendo en Render) con
+> `EJECUCION_CODIGO=local`, el backend arranca igual pero la ejecución de
+> código queda deshabilitada: `/code-execution/run`, `/code-execution/execute`
+> y los endpoints de tests del profesor responden `503`, y al finalizar una
+> parte de programación no se corre la corrección automática (el intento queda
+> sin puntaje para corrección manual). Al arrancar se muestra una advertencia.
+> Para habilitar los exámenes de programación en producción hay que usar un
+> servidor con Podman o Docker (este documento).
+>
+> Si en algún momento se corrió código de alumnos en modo local en un entorno
+> con secretos reales, hay que rotarlos: `JWT_SECRET`, la contraseña de la
+> base y la clave de Cloudinary.
 
 Al arrancar, el backend verifica que `podman` esté instalado y que las tres
 imágenes existan. Si está todo bien muestra:

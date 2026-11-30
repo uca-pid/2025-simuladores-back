@@ -58,6 +58,43 @@ export function modoEjecucion(): ModoEjecucion {
   return modo === 'podman' || modo === 'docker' ? modo : 'local';
 }
 
+/**
+ * Producción = NODE_ENV=production o corriendo en Render (que define RENDER).
+ * Se mira RENDER además de NODE_ENV para no depender de que alguien se acuerde
+ * de configurar NODE_ENV en el servicio.
+ */
+export function esProduccion(): boolean {
+  return process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER);
+}
+
+/**
+ * En modo 'local' el código del alumno corre como proceso hijo del backend:
+ * mismo usuario, misma máquina, con red y filesystem. Un límite de entorno o de
+ * ulimit no lo aísla: puede leer los secretos del servidor desde
+ * /proc/<pid del backend>/environ, ver los archivos de otras ejecuciones, etc.
+ * (ticket #44). Por eso en producción sólo se permite ejecutar en contenedores.
+ */
+export function ejecucionDisponible(): boolean {
+  return !(esProduccion() && modoEjecucion() === 'local');
+}
+
+export const MENSAJE_EJECUCION_NO_DISPONIBLE =
+  'La ejecución de código no está disponible en este servidor. En producción el código de los ' +
+  'alumnos sólo puede correr en contenedores (EJECUCION_CODIGO=podman o docker); ver sandbox/SETUP.md.';
+
+export class EjecucionNoDisponibleError extends Error {
+  constructor() {
+    super(MENSAJE_EJECUCION_NO_DISPONIBLE);
+    this.name = 'EjecucionNoDisponibleError';
+  }
+}
+
+/** Middleware de Express: responde 503 si la ejecución de código no está disponible. */
+export function requiereEjecucionDisponible(_req: any, res: any, next: any) {
+  if (ejecucionDisponible()) return next();
+  return res.status(503).json({ error: MENSAJE_EJECUCION_NO_DISPONIBLE, code: 'EJECUCION_NO_DISPONIBLE' });
+}
+
 /** Imágenes que construye sandbox/build.sh. */
 export const IMAGENES_SANDBOX: Record<'python' | 'javascript' | 'c', string> = {
   python: 'examline-sandbox-python',
@@ -120,7 +157,18 @@ export function argumentosContenedor(
  */
 export async function verificarEjecucionCodigo(): Promise<ModoEjecucion> {
   const modo = modoEjecucion();
-  if (modo === 'local') return modo;
+  if (modo === 'local') {
+    if (!ejecucionDisponible()) {
+      // No se corta el arranque: el resto de la plataforma (exámenes de opción
+      // múltiple, ventanas, notas) sigue funcionando; sólo la ejecución de código
+      // responde 503 (ver requiereEjecucionDisponible).
+      console.warn(
+        '⚠️  EJECUCION_CODIGO=local en producción: la ejecución de código de alumnos queda DESHABILITADA. ' +
+        'Configurá EJECUCION_CODIGO=podman o docker en un servidor con contenedores (ver sandbox/SETUP.md).'
+      );
+    }
+    return modo;
+  }
 
   await new Promise<void>((resolve, reject) => {
     execFile(modo, ['image', 'inspect', ...Object.values(IMAGENES_SANDBOX)], { timeout: 20000, windowsHide: true }, (error) => {
@@ -173,6 +221,12 @@ class CodeExecutionService {
   ): Promise<ExecutionResult> {
     const startTime = Date.now();
     const { timeout = 10000, input = '' } = options;
+
+    // Fuera del try: no debe convertirse en un resultado de ejecución con error
+    // (eso se vería como "el código del alumno falló" y le pondría 0).
+    if (!ejecucionDisponible()) {
+      throw new EjecucionNoDisponibleError();
+    }
 
     try {
       if (modoEjecucion() !== 'local' && ['python', 'javascript', 'c'].includes(language)) {
@@ -614,6 +668,10 @@ rl.on('close', () => {
     passedTests: number;
     score: number;
   }> {
+    if (!ejecucionDisponible()) {
+      throw new EjecucionNoDisponibleError();
+    }
+
     const testResults = [];
     let passedTests = 0;
 
