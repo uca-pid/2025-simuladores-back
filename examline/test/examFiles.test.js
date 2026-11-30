@@ -6,9 +6,13 @@ import ExamFilesRoute from "../src/routes/examFiles.route";
 // Mock PrismaClient
 const prismaMock = {
   inscription: { findFirst: jest.fn() },
-  examFile: { findMany: jest.fn(), findFirst: jest.fn(), create: jest.fn(), update: jest.fn(), upsert: jest.fn(), delete: jest.fn() },
+  examFile: { findMany: jest.fn(), findFirst: jest.fn(), create: jest.fn(), update: jest.fn(), delete: jest.fn() },
   exam: { findUnique: jest.fn() },
+  examAttempt: { findFirst: jest.fn() },
 };
+
+// Intento en curso del alumno, en la segunda parte del examen
+const intentoEnCurso = { id: 9, currentPartIndex: 1, exam: { partes: [{ id: 20 }, { id: 21 }] } };
 
 // Mock authenticateToken
 jest.mock("../src/middleware/auth", () => ({
@@ -26,6 +30,7 @@ app.use("/exam-files", ExamFilesRoute(prismaMock));
 describe("ExamFilesRoute", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    prismaMock.examAttempt.findFirst.mockResolvedValue(intentoEnCurso);
   });
 
   describe("GET /:examId/files", () => {
@@ -74,7 +79,8 @@ describe("ExamFilesRoute", () => {
   describe("POST /:examId/files", () => {
     it("should create or update a file", async () => {
       prismaMock.inscription.findFirst.mockResolvedValue({ id: 1, examWindow: { activa: true } });
-      prismaMock.examFile.upsert.mockResolvedValue({ id: 1, filename: "main.py", content: "print('ok')" });
+      prismaMock.examFile.findFirst.mockResolvedValue(null);
+      prismaMock.examFile.create.mockResolvedValue({ id: 1, filename: "main.py", content: "print('ok')" });
 
       const res = await request(app)
         .post("/exam-files/1/files")
@@ -137,6 +143,45 @@ describe("ExamFilesRoute", () => {
     });
   });
 
+  describe("archivos por intento y parte", () => {
+    beforeEach(() => {
+      prismaMock.inscription.findFirst.mockResolvedValue({ id: 1, examWindow: { activa: true } });
+    });
+
+    it("lee solo los archivos del intento y la parte en curso", async () => {
+      prismaMock.examFile.findMany.mockResolvedValue([]);
+
+      await request(app).get("/exam-files/1/files");
+
+      expect(prismaMock.examFile.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { examId: 1, userId: 1, attemptId: 9, partId: 21, version: "manual" },
+      }));
+    });
+
+    it("guarda el archivo en el intento y la parte en curso", async () => {
+      prismaMock.examFile.findFirst.mockResolvedValue(null);
+      prismaMock.examFile.create.mockResolvedValue({ id: 1, filename: "main.py" });
+
+      await request(app).post("/exam-files/1/files").send({ filename: "main.py", content: "x" });
+
+      expect(prismaMock.examFile.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ attemptId: 9, partId: 21, filename: "main.py", version: "manual" }),
+      });
+    });
+
+    it("sin intento en curso no devuelve archivos ni deja guardar", async () => {
+      prismaMock.examAttempt.findFirst.mockResolvedValue(null);
+
+      const get = await request(app).get("/exam-files/1/files");
+      const post = await request(app).post("/exam-files/1/files").send({ filename: "main.py", content: "x" });
+
+      expect(get.body).toEqual([]);
+      expect(prismaMock.examFile.findMany).not.toHaveBeenCalled();
+      expect(post.statusCode).toBe(403);
+      expect(prismaMock.examFile.create).not.toHaveBeenCalled();
+    });
+  });
+
   describe("Professor reference solution endpoints", () => {
     beforeEach(() => {
       // Cambiar usuario a profesor
@@ -153,7 +198,8 @@ describe("ExamFilesRoute", () => {
     });
 
     it("POST /:examId/reference-solution should save reference files", async () => {
-      prismaMock.examFile.upsert.mockResolvedValue({ id: 1, filename: "main.py" });
+      prismaMock.examFile.findFirst.mockResolvedValue(null);
+      prismaMock.examFile.create.mockResolvedValue({ id: 1, filename: "main.py" });
 
       const res = await request(app)
         .post("/exam-files/1/reference-solution")
