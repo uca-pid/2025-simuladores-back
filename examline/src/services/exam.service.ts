@@ -2,7 +2,7 @@ import { type PrismaClient } from "@prisma/client";
 import { descargarDataset, esNombreDeDatasetValido, esUrlDeDatasetValida, validarDatasetFiles } from "../utils/datasets.ts";
 import CodeExecutionService from "./codeExecution.service.ts";
 import { finConExtension, getMinutosExtra } from "./examTimeExtension.service.ts";
-import { mezclarOpcionesParaAlumno } from "../utils/ofuscacionOpciones.ts";
+import { prepararPreguntaParaAlumno } from "../utils/ofuscacionOpciones.ts";
 
 /**
  * Descarga todos los archivos de dataset asociados a un examen (si tiene),
@@ -578,15 +578,7 @@ export async function getExamById(
       // 🔒 SEGURIDAD: NO enviar respuestas correctas ni datos de test cases de la parte actual,
       // y mandar las opciones ya mezcladas para este alumno (ver ofuscacionOpciones.ts)
       const preguntas = Array.isArray(parteSinSolucion.preguntas)
-        ? parteSinSolucion.preguntas.map((pregunta: any) => {
-            const { correctas, ...sinCorrectas } = pregunta;
-            // Para matching y fill_in_blank, 'correcta' indica cantidad, no la respuesta
-            if (pregunta.tipo === 'matching' || pregunta.tipo === 'fill_in_blank') {
-              return mezclarOpcionesParaAlumno(sinCorrectas, userId, examId);
-            }
-            const { correcta, ...preguntaSinRespuesta } = sinCorrectas;
-            return mezclarOpcionesParaAlumno(preguntaSinRespuesta, userId, examId);
-          })
+        ? parteSinSolucion.preguntas.map((pregunta: any) => prepararPreguntaParaAlumno(pregunta, userId, examId))
         : [];
 
       const testCases = Array.isArray(parteSinSolucion.testCases)

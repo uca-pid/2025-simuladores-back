@@ -16,7 +16,20 @@
  * corregir, se vuelve a generar la MISMA seed y el MISMO permutado, y se usa
  * para traducir la posición que mandó el estudiante (posición mostrada) de
  * vuelta al índice real dentro de `opciones` tal como está en la base.
+ *
+ * La seed es un HMAC con un secreto del servidor (SHUFFLE_SECRET), no el texto
+ * "userId:examId:preguntaId" directo (ticket #54): el alumno conoce esos tres
+ * números y el algoritmo está en el repo, así que sin secreto podía recalcular
+ * la permutación y deshacer la mezcla. Con el HMAC, sin conocer el secreto no
+ * puede predecir la seed, y la corrección sigue sin necesitar guardar estado.
+ *
+ * Cambiar SHUFFLE_SECRET cambia todas las permutaciones: no hay que rotarlo
+ * (ni hacer el primer deploy con él) mientras haya intentos en curso, porque
+ * las respuestas ya marcadas se traducirían con otra permutación.
  */
+import { createHmac } from 'crypto';
+
+const LARGO_MINIMO_SECRETO = 32;
 
 /** Hash simple de un string a un entero de 32 bits (xfnv1a). */
 function hashSeed(str: string): number {
@@ -69,5 +82,24 @@ export function applyPermutation<T>(array: T[], perm: number[]): T[] {
  * distinta entre estudiantes.
  */
 export function questionOptionsSeed(userId: number, examId: number, preguntaId: number): string {
-  return `${userId}:${examId}:${preguntaId}`;
+  return createHmac('sha256', secretoMezcla())
+    .update(`${userId}:${examId}:${preguntaId}`)
+    .digest('hex');
+}
+
+/** Secreto del servidor para la seed de la mezcla. Lanza si falta o es corto. */
+export function secretoMezcla(): string {
+  const secreto = process.env.SHUFFLE_SECRET;
+  if (!secreto || secreto.length < LARGO_MINIMO_SECRETO) {
+    throw new Error(
+      `SHUFFLE_SECRET no está definido o tiene menos de ${LARGO_MINIMO_SECRETO} caracteres. ` +
+      `Generalo con: node -e "console.log(require('crypto').randomBytes(32).toString('hex')). Cuando lo tengas agregalo a las variables de entorno"`
+    );
+  }
+  return secreto;
+}
+
+/** Chequeo al arrancar el servidor (ver index.ts): mejor no arrancar que fallar en medio de un examen. */
+export function verificarSecretoMezcla(): void {
+  secretoMezcla();
 }

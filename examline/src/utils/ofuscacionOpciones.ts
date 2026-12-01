@@ -41,6 +41,22 @@ export function mezclarOpcionesParaAlumno<T extends Pregunta>(pregunta: T, userI
   return pregunta;
 }
 
+/**
+ * Pregunta tal como se le manda al alumno: sin respuestas correctas y con las
+ * opciones mezcladas para él.
+ *
+ * `correcta` sólo se conserva en matching, donde indica cuántas opciones son
+ * conceptos (se muestran en orden, no son secretos) y el front la necesita
+ * para separar conceptos de respuestas. En fill_in_blank indica cuántas
+ * opciones son las correctas, que combinado con la permutación ayudaba a
+ * deducirlas, y el front no la usa: ya no se manda (ticket #54).
+ */
+export function prepararPreguntaParaAlumno<T extends Pregunta & { correctas?: any }>(pregunta: T, userId: number, examId: number) {
+  const { correctas, correcta, ...sinRespuestas } = pregunta;
+  const base = pregunta.tipo === 'matching' ? { ...sinRespuestas, correcta } : sinRespuestas;
+  return mezclarOpcionesParaAlumno(base as Pregunta, userId, examId);
+}
+
 /** Posición mostrada -> índice real en pregunta.opciones (o -1 si es inválida). */
 const aIndiceReal = (perm: number[], posicion: any, desplazamiento = 0) =>
   Number.isInteger(posicion) && posicion - desplazamiento >= 0 && posicion - desplazamiento < perm.length
