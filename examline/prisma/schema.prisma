@@ -245,6 +245,8 @@ model ExamWindow {
   exam              Exam                @relation(fields: [examId], references: [id])
   inscripciones     Inscription[]
   extensionesTiempo ExamTimeExtension[]
+
+  @@index([examId])
 }
 
 model Inscription {
@@ -257,6 +259,7 @@ model Inscription {
   user         User       @relation(fields: [userId], references: [id])
 
   @@unique([userId, examWindowId])
+  @@index([examWindowId])
 }
 
 model ExamAttempt {
@@ -287,6 +290,8 @@ model ExamAttempt {
   extensionesTiempo     ExamTimeExtension[]
 
   @@unique([userId, examId, examWindowId])
+  @@index([examId])
+  @@index([examWindowId])
 }
 
 model RespuestaEstudiante {

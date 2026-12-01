@@ -10,10 +10,12 @@ import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import pg from 'pg';
 import express, { NextFunction, Request, Response } from 'express';
-import cors from 'cors'; // Importar CORS
+import cors from 'cors';
+import helmet from 'helmet';
 import { createServer } from 'http';
 import addRoutes from './routes'; // Asegúrate de que esta ruta sea correcta
 import { verificarEjecucionCodigo } from './services/codeExecution.service.ts';
+import { createCorsOptions, errorHandler } from './middleware/httpSecurity.ts';
 
 dns.setDefaultResultOrder('ipv4first');
 
@@ -65,8 +67,8 @@ async function waitForDatabase(retries = 5, delayMs = 2000) {
   console.error('❌ No se pudo conectar a la base de datos tras varios intentos');
 }
 
-// Configuración de CORS
-app.use(cors({ exposedHeaders: ['X-Request-ID'] }));
+app.use(helmet());
+app.use(cors(createCorsOptions()));
 
 app.use((req: Request, res: Response, next: NextFunction) => {
   const suppliedId = req.get('X-Request-ID');
@@ -78,8 +80,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
-// Middleware para parsear JSON
-app.use(express.json());
+app.use(express.json({ limit: '100kb' }));
 
 app.use((req: Request, res: Response, next: NextFunction) => {
   const isExamFlowRequest =
@@ -106,11 +107,6 @@ app.get('/', (req: Request, res: Response) => {
 function logErrors(err: Error, req: Request, res: Response, next: NextFunction) {
   console.error(err.stack);
   next(err);
-}
-
-// Manejo de errores
-function errorHandler(err: Error, req: Request, res: Response, next: NextFunction) {
-  res.status(500).send({ errors: [{ message: "Something went wrong" }] });
 }
 
 // Iniciar el servidor una vez confirmada la conexión a la base de datos,

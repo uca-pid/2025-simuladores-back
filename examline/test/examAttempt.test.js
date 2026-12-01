@@ -259,6 +259,52 @@ describe("ExamAttemptRoute", () => {
     expect(prismaMock.examAttempt.update).not.toHaveBeenCalled();
   });
 
+  describe("PUT /exam-attempts/:attemptId/manual-grade", () => {
+    it.each(["-1", "101", "not-a-number", "80abc", "0x10"])("rejects invalid grades: %s", async grade => {
+      const response = await request(app)
+        .put("/exam-attempts/1/manual-grade")
+        .send({ calificacionManual: grade });
+
+      expect(response.statusCode).toBe(400);
+      expect(prismaMock.examAttempt.findUnique).not.toHaveBeenCalled();
+      expect(prismaMock.examAttempt.update).not.toHaveBeenCalled();
+    });
+
+    it("does not grade an attempt that is still in progress", async () => {
+      prismaMock.examAttempt.findUnique.mockResolvedValue({
+        id: 1,
+        estado: "en_progreso",
+        finishedAt: null,
+        exam: { profesorId: 1 },
+      });
+
+      const response = await request(app)
+        .put("/exam-attempts/1/manual-grade")
+        .send({ calificacionManual: 90 });
+
+      expect(response.statusCode).toBe(409);
+      expect(prismaMock.examAttempt.update).not.toHaveBeenCalled();
+    });
+
+    it("accepts a finite grade in range for a finalized attempt", async () => {
+      prismaMock.examAttempt.findUnique.mockResolvedValue({
+        id: 1,
+        estado: "finalizado",
+        exam: { profesorId: 1 },
+      });
+      prismaMock.examAttempt.update.mockResolvedValue({ id: 1, calificacionManual: 87.5 });
+
+      const response = await request(app)
+        .put("/exam-attempts/1/manual-grade")
+        .send({ calificacionManual: "87.5" });
+
+      expect(response.statusCode).toBe(200);
+      expect(prismaMock.examAttempt.update).toHaveBeenCalledWith(expect.objectContaining({
+        data: expect.objectContaining({ calificacionManual: 87.5 }),
+      }));
+    });
+  });
+
   describe("POST /exam-attempts/:attemptId/heartbeat", () => {
     it("records activity for the owning student while the attempt is in progress", async () => {
       prismaMock.examAttempt.findUnique.mockResolvedValue({

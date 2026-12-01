@@ -7,6 +7,31 @@ import { authenticateToken, requireRole } from "../middleware/auth.ts";
 import { loginRateLimit, signupRateLimit, forgotPasswordRateLimit } from "../middleware/rateLimit.ts";
 import { sendPasswordResetEmail } from "../utils/email.ts";
 
+const PASSWORD_MIN_LENGTH = 8;
+
+function passwordPolicyError(password: unknown): string | null {
+  if (typeof password !== "string" || password.length < PASSWORD_MIN_LENGTH) {
+    return `La contraseña debe tener al menos ${PASSWORD_MIN_LENGTH} caracteres`;
+  }
+  if (!/[A-Z]/.test(password) || !/[a-z]/.test(password) || !/\d/.test(password) || !/[!@#$%^&*(),.?":{}|<>]/.test(password)) {
+    return "La contraseña debe incluir mayúscula, minúscula, número y carácter especial";
+  }
+  return null;
+}
+
+async function comparePassword(password: string, storedHash: string, email?: string) {
+  if (await bcrypt.compare(password, storedHash)) {
+    return { matches: true, legacyHash: false };
+  }
+  if (!email) return { matches: false, legacyHash: false };
+
+  const legacyPassword = crypto.createHash("sha256")
+    .update(`${password}${email.toLowerCase()}`)
+    .digest("hex");
+  const matches = await bcrypt.compare(legacyPassword, storedHash);
+  return { matches, legacyHash: matches };
+}
+
 const UserRoute = (prisma: PrismaClient) => {
   const router = Router();
 
@@ -80,6 +105,10 @@ const UserRoute = (prisma: PrismaClient) => {
       if (!normalizedEmail) {
         return res.status(400).json({ error: "Email inválido" });
       }
+      const passwordError = passwordPolicyError(password);
+      if (passwordError) {
+        return res.status(400).json({ error: passwordError });
+      }
 
       // 🔒 Bloquear explícitamente system
       if (rol === "system") {
@@ -95,7 +124,7 @@ const UserRoute = (prisma: PrismaClient) => {
         ? rol
         : "student"; // default seguro
 
-      const doubleHashedPassword = await bcrypt.hash(password, 10);
+      const passwordHash = await bcrypt.hash(password, 10);
       const existingUser = await prisma.user.findFirst({
         where: { email: { equals: normalizedEmail, mode: "insensitive" } },
         select: { id: true },
@@ -110,7 +139,7 @@ const UserRoute = (prisma: PrismaClient) => {
         data: {
           nombre,
           email: normalizedEmail,
-          password: doubleHashedPassword,
+          password: passwordHash,
           rol: finalRole,
         },
       });
@@ -136,6 +165,9 @@ router.post('/login', loginRateLimit, async (req, res) => {
   const { email, password } = req.body;
 
   try {
+    if (typeof password !== "string" || password.length === 0) {
+      return res.status(400).json({ error: "Email y contraseña son requeridos" });
+    }
     const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
     const user = normalizedEmail
       ? await prisma.user.findFirst({
@@ -147,14 +179,21 @@ router.post('/login', loginRateLimit, async (req, res) => {
     const dummyHash =
       '$2a$10$CwTycUXWue0Thq9StjUM0uJ8hDigw1k3DybZ0SqnXl16/ZDpD9KpW'; // bcrypt de "dummy"
 
-    const passwordToCompare = user ? user.password : dummyHash;
-
-    const isPasswordCorrect = await bcrypt.compare(password, passwordToCompare);
+    const passwordResult = user
+      ? await comparePassword(password, user.password, user.email)
+      : { ...(await comparePassword(password, dummyHash)), legacyHash: false };
 
     // ❌ NO diferenciar si el email existe o no
-    if (!user || !isPasswordCorrect) {
+    if (!user || !passwordResult.matches) {
       return res.status(401).json({
         error: 'Credenciales inválidas',
+      });
+    }
+
+    if (passwordResult.legacyHash) {
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { password: await bcrypt.hash(password, 10) },
       });
     }
 
@@ -200,11 +239,12 @@ router.post('/login', loginRateLimit, async (req, res) => {
       // ❌ NO revelar si el email existe o no
       if (user) {
         const resetToken = crypto.randomBytes(32).toString('hex');
+        const resetTokenHash = crypto.createHash("sha256").update(resetToken).digest("hex");
         const resetTokenExpiry = new Date(Date.now() + 60 * 60 * 1000); // 1 hora
 
         await prisma.user.update({
           where: { id: user.id },
-          data: { resetToken, resetTokenExpiry },
+          data: { resetToken: resetTokenHash, resetTokenExpiry },
         });
 
         await sendPasswordResetEmail(user.email, user.nombre, resetToken);
@@ -223,22 +263,27 @@ router.post('/login', loginRateLimit, async (req, res) => {
     const { password } = req.body;
 
     try {
-      if (!password) {
-        return res.status(400).json({ error: 'Debe ingresar una nueva contraseña.' });
+      const passwordError = passwordPolicyError(password);
+      if (passwordError) {
+        return res.status(400).json({ error: passwordError });
+      }
+      if (!/^[a-f0-9]{64}$/i.test(token)) {
+        return res.status(400).json({ error: 'El link de recuperación es inválido o expiró.' });
       }
 
-      const user = await prisma.user.findUnique({ where: { resetToken: token } });
+      const resetTokenHash = crypto.createHash("sha256").update(token).digest("hex");
+      const user = await prisma.user.findUnique({ where: { resetToken: resetTokenHash } });
 
       if (!user || !user.resetTokenExpiry || user.resetTokenExpiry < new Date()) {
         return res.status(400).json({ error: 'El link de recuperación es inválido o expiró.' });
       }
 
-      const doubleHashedPassword = await bcrypt.hash(password, 10);
+      const passwordHash = await bcrypt.hash(password, 10);
 
       await prisma.user.update({
         where: { id: user.id },
         data: {
-          password: doubleHashedPassword,
+          password: passwordHash,
           resetToken: null,
           resetTokenExpiry: null,
         },
@@ -289,18 +334,20 @@ router.post('/login', loginRateLimit, async (req, res) => {
     if (nombre) dataToUpdate.nombre = nombre;
 
     // Cambiar contraseña
-    if (password && password.trim() !== "") {
-      if (!currentPassword) {
+    if (password !== undefined && password !== "") {
+      const passwordError = passwordPolicyError(password);
+      if (passwordError) {
+        return res.status(400).json({ error: passwordError });
+      }
+      if (typeof currentPassword !== "string" || currentPassword.length === 0) {
         return res.status(400).json({ error: 'Debe ingresar la contraseña actual para cambiarla' });
       }
 
-      // Both passwords come client-side hashed, compare with stored double-hashed password
-      const isCurrentPasswordCorrect = await bcrypt.compare(currentPassword, user.password);
-      if (!isCurrentPasswordCorrect) {
+      const currentPasswordResult = await comparePassword(currentPassword, user.password, user.email);
+      if (!currentPasswordResult.matches) {
         return res.status(400).json({ error: 'Contraseña actual incorrecta' });
       }
 
-      // Password is already client-side hashed, now hash it again with bcrypt
       dataToUpdate.password = await bcrypt.hash(password, 10);
     }
 

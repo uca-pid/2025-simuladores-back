@@ -6,6 +6,7 @@ import { randomBytes } from 'crypto';
 import os from 'os';
 
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 
 interface DatasetFile {
   name: string; // nombre de archivo que el código del alumno espera abrir, ej. "vuelos.csv"
@@ -482,7 +483,7 @@ class CodeExecutionService {
         };
       }
 
-      return this.armarResultado(run, startTime, timeout);
+      return this.armarResultado(run, startTime, presupuesto);
     } finally {
       await this.cleanupExecutionDir(dir);
     }
@@ -585,23 +586,17 @@ rl.on('close', () => {
     }
   }
 
-  /**
-   * Valida sintaxis de Python usando py_compile
-   */
+  /** Valida sintaxis de Python sin generar archivos .pyc. */
   private async validatePythonSyntax(code: string): Promise<ValidationResult> {
     const tempFile = await this.createTempFile(code, '.py');
 
     try {
-      // Usar py_compile para validar sintaxis
-      const validateScript = `import py_compile; py_compile.compile('${tempFile.replace(/\\/g, '\\\\')}', doraise=True)`;
-      
-      await execAsync(
-        `python -c "${validateScript}"`,
-        {
+      const validateScript = "import pathlib, sys; compile(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'), sys.argv[1], 'exec')";
+
+      await execFileAsync('python', ['-c', validateScript, tempFile], {
           timeout: 5000,
           windowsHide: true,
-        }
-      );
+      });
 
       return {
         valid: true,
@@ -720,6 +715,11 @@ rl.on('close', () => {
     extension: string,
     datasets?: DatasetFile[]
   ): Promise<{ dir: string; codeFile: string }> {
+    const reservedCodeName = `code${extension}`.toLowerCase();
+    if (datasets?.some(dataset => path.basename(dataset.name).toLowerCase() === reservedCodeName)) {
+      throw new Error(`El nombre de dataset "${reservedCodeName}" está reservado para el código del examen`);
+    }
+
     const dir = path.join(this.tempDir, `exec_${randomBytes(16).toString('hex')}`);
     await mkdir(dir, { recursive: true });
 

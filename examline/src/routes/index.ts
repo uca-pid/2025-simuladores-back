@@ -29,7 +29,7 @@ const addRoutes = (app: Express, prisma: PrismaClient) => {
     app.use("/exam-start", ExamStartRoute(prisma))
     app.use('/code-execution', CodeExecutionRoute(prisma))
     app.use('/moodle', MoodleRoute(prisma))
-    app.use('/question-bank', QuestionBankRoute)
+    app.use('/question-bank', QuestionBankRoute(prisma))
     app.use('/uploads', express.static(path.join(process.cwd(), "uploads")));
 
 

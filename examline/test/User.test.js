@@ -93,7 +93,7 @@ describe('UserRoute tests', () => {
     prismaMock.user.findFirst.mockResolvedValue(null);
     prismaMock.user.create.mockResolvedValue({ id: 2, nombre: 'Juan', email: 'juan@b.com', rol: 'student' });
 
-    const res = await request(app).post('/users/signup').send({ nombre: 'Juan', email: 'juan@b.com', password: '123' });
+    const res = await request(app).post('/users/signup').send({ nombre: 'Juan', email: 'juan@b.com', password: 'ClaveSegura1!' });
     expect(res.statusCode).toBe(202);
     expect(res.body).toHaveProperty('message');
     expect(prismaMock.user.create).toHaveBeenCalledWith(expect.objectContaining({
@@ -103,7 +103,7 @@ describe('UserRoute tests', () => {
 
   it('POST /users/signup should return the generic response if email exists', async () => {
     prismaMock.user.findFirst.mockResolvedValue({ id: 1, email: 'a@b.com' });
-    const res = await request(app).post('/users/signup').send({ nombre: 'Juan', email: 'a@b.com', password: '123' });
+    const res = await request(app).post('/users/signup').send({ nombre: 'Juan', email: 'a@b.com', password: 'ClaveSegura1!' });
     expect(res.statusCode).toBe(202);
     expect(res.body).toHaveProperty('message');
     expect(prismaMock.user.create).not.toHaveBeenCalled();

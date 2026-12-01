@@ -876,6 +876,14 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
     if (calificacionManual === undefined || calificacionManual === null) {
       return res.status(400).json({ error: "Calificación manual requerida" });
     }
+    const grade = typeof calificacionManual === "number"
+      ? calificacionManual
+      : typeof calificacionManual === "string" && /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(calificacionManual.trim())
+        ? Number(calificacionManual)
+        : NaN;
+    if (!Number.isFinite(grade) || grade < 0 || grade > 100) {
+      return res.status(400).json({ error: "La calificación debe ser un número entre 0 y 100" });
+    }
 
     try {
       // Verificar que el intento existe y el profesor es dueño del examen
@@ -897,12 +905,15 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       if (attempt.exam.profesorId !== professorId) {
         return res.status(403).json({ error: "No autorizado para calificar este intento" });
       }
+      if (attempt.estado !== "finalizado" && !attempt.finishedAt) {
+        return res.status(409).json({ error: "Solo se pueden calificar intentos finalizados" });
+      }
 
       // Actualizar calificación manual
       const updatedAttempt = await prisma.examAttempt.update({
         where: { id: attemptId },
         data: {
-          calificacionManual: parseFloat(calificacionManual),
+          calificacionManual: grade,
           comentariosCorreccion: comentariosCorreccion || null,
           corregidoPor: professorId,
           corregidoAt: new Date()

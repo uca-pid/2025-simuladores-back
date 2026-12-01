@@ -1,6 +1,9 @@
 import request from "supertest";
 import express from "express";
+import bcrypt from "bcryptjs";
+import crypto from "crypto";
 import UserRoute from "../src/routes/user.route.ts";
+import { sendPasswordResetEmail } from "../src/utils/email.ts";
 
 let mockAuthenticatedUser = { userId: 1, rol: "student" };
 
@@ -16,6 +19,11 @@ jest.mock("../src/middleware/rateLimit.ts", () => ({
   loginRateLimit: (req, res, next) => next(),
   signupRateLimit: (req, res, next) => next(),
   forgotPasswordRateLimit: (req, res, next) => next(),
+}));
+
+jest.mock("../src/utils/jwt.ts", () => ({
+  generateToken: jest.fn(() => "test-session-token"),
+  refreshToken: jest.fn(),
 }));
 
 jest.mock("../src/utils/email.ts", () => ({
@@ -94,12 +102,12 @@ describe("User routes", () => {
     const duplicateResponse = await request(app).post("/users/signup").send({
       nombre: "Alumno",
       email: "  ALUMNO@Example.Org ",
-      password: "hashed-password",
+      password: "StrongPassword1!",
     });
     const newAccountResponse = await request(app).post("/users/signup").send({
       nombre: "Nuevo",
       email: "Nuevo@Example.Org",
-      password: "hashed-password",
+      password: "StrongPassword1!",
     });
 
     expect(duplicateResponse.statusCode).toBe(202);
@@ -109,6 +117,22 @@ describe("User routes", () => {
       select: { id: true },
     });
     expect(prismaMock.user.create.mock.calls[0][0].data.email).toBe("nuevo@example.org");
+    await expect(bcrypt.compare(
+      "StrongPassword1!",
+      prismaMock.user.create.mock.calls[0][0].data.password
+    )).resolves.toBe(true);
+  });
+
+  it("rejects weak passwords on the server before creating an account", async () => {
+    const response = await request(app).post("/users/signup").send({
+      nombre: "Alumno",
+      email: "alumno@example.org",
+      password: "short",
+    });
+
+    expect(response.statusCode).toBe(400);
+    expect(response.body.error).toMatch(/al menos 8 caracteres/);
+    expect(prismaMock.user.create).not.toHaveBeenCalled();
   });
 
   it("normalizes email lookup for login and password recovery", async () => {
@@ -130,6 +154,71 @@ describe("User routes", () => {
       where: { email: { equals: "alumno@example.org", mode: "insensitive" } },
     });
     expect(recoveryResponse.statusCode).toBe(200);
+  });
+
+  it("stores only a reset-token hash and accepts the original token once", async () => {
+    prismaMock.user.findFirst.mockResolvedValue({
+      id: 5,
+      email: "alumno@example.org",
+      nombre: "Alumno",
+    });
+    prismaMock.user.findUnique
+      .mockResolvedValueOnce({ id: 5, resetTokenExpiry: new Date(Date.now() + 60_000) })
+      .mockResolvedValueOnce(null);
+
+    const recoveryResponse = await request(app)
+      .post("/users/forgot-password")
+      .send({ email: "alumno@example.org" });
+    const resetToken = sendPasswordResetEmail.mock.calls[0][2];
+    const resetTokenHash = crypto.createHash("sha256").update(resetToken).digest("hex");
+    const resetResponse = await request(app)
+      .post(`/users/reset-password/${resetToken}`)
+      .send({ password: "NewPassword1!" });
+    const reusedTokenResponse = await request(app)
+      .post(`/users/reset-password/${resetToken}`)
+      .send({ password: "NewPassword1!" });
+
+    expect(recoveryResponse.statusCode).toBe(200);
+    expect(prismaMock.user.update.mock.calls[0][0].data.resetToken).toMatch(/^[a-f0-9]{64}$/);
+    expect(prismaMock.user.update.mock.calls[0][0].data.resetToken).not.toBe(resetToken);
+    expect(sendPasswordResetEmail).toHaveBeenCalledWith(
+      "alumno@example.org",
+      "Alumno",
+      resetToken
+    );
+    expect(prismaMock.user.findUnique).toHaveBeenCalledWith({ where: { resetToken: resetTokenHash } });
+    expect(resetResponse.statusCode).toBe(200);
+    expect(reusedTokenResponse.statusCode).toBe(400);
+    await expect(bcrypt.compare(
+      "NewPassword1!",
+      prismaMock.user.update.mock.calls[1][0].data.password
+    )).resolves.toBe(true);
+  });
+
+  it("accepts raw passwords from the new client and upgrades legacy client-hashed credentials", async () => {
+    const email = "alumno@example.org";
+    const plainPassword = "LegacyPassword1!";
+    const legacyPassword = crypto.createHash("sha256")
+      .update(`${plainPassword}${email}`)
+      .digest("hex");
+    prismaMock.user.findFirst.mockResolvedValue({
+      id: 6,
+      email,
+      nombre: "Alumno",
+      rol: "student",
+      password: await bcrypt.hash(legacyPassword, 10),
+    });
+
+    const response = await request(app).post("/users/login").send({
+      email,
+      password: plainPassword,
+    });
+
+    expect(response.statusCode).toBe(200);
+    await expect(bcrypt.compare(
+      plainPassword,
+      prismaMock.user.update.mock.calls[0][0].data.password
+    )).resolves.toBe(true);
   });
 
   it("blocks account deletion when a professor's exams contain student attempts", async () => {
