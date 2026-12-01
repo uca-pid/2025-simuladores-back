@@ -1,8 +1,9 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { loadExamDatasets } from "./exam.service.ts";
 import { isWindowOpenForAttempts } from "./examWindow.service.ts";
-import { getMinutosExtra } from "./examTimeExtension.service.ts";
+import { getMinutosExtra, finConExtension } from "./examTimeExtension.service.ts";
 import { traducirRespuestaAlumno } from "../utils/ofuscacionOpciones.ts";
+import { preguntasDelIntento } from "../utils/preguntasDelIntento.ts";
 
 /**
  * Resultado de validar disponibilidad de una inscripción/ventana para iniciar un intento.
@@ -19,7 +20,8 @@ export interface StartAttemptValidationError {
 export async function validateAttemptStart(
   prisma: PrismaClient,
   userId: number,
-  examWindowId: number
+  examWindowId: number,
+  examId: number
 ): Promise<StartAttemptValidationError | null> {
   const inscription = await prisma.inscription.findUnique({
     where: {
@@ -32,6 +34,12 @@ export async function validateAttemptStart(
 
   if (!inscription) {
     return { status: 403, error: "No estás inscrito en esta ventana" };
+  }
+
+  // La ventana tiene que ser del examen pedido: si no, un alumno inscripto en la
+  // ventana de un examen podría iniciar un intento de cualquier otro.
+  if (inscription.examWindow.examId !== examId) {
+    return { status: 403, error: "Esta ventana no corresponde a este examen" };
   }
 
   // Verificar que la ventana esté activa
@@ -188,6 +196,16 @@ export async function findOrCreateAttempt(
 }
 
 /**
+ * Puntos que vale un test case. Los exámenes guardados antes de validar este
+ * campo pueden tener `puntos` vacío (""), en 0 o como texto: si no es un número
+ * mayor a 0, el test vale 1 (así "" no concatena strings en la suma).
+ */
+export function puntosDeTestCase(testCase: { puntos?: unknown }): number {
+  const puntos = Number(testCase?.puntos);
+  return Number.isFinite(puntos) && puntos > 0 ? puntos : 1;
+}
+
+/**
  * Ejecuta los test cases de un examen de programación contra el código enviado y devuelve
  * el puntaje (porcentaje de tests pasados) junto con el detalle de cada test.
  */
@@ -201,7 +219,7 @@ export async function evaluateProgrammingTestCases(
   const codeExecutionService = new CodeExecutionService();
 
   let puntosObtenidos = 0;
-  const totalPuntos = testCases.reduce((acc, tc) => acc + (tc.puntos ?? 1), 0);
+  const totalPuntos = testCases.reduce((acc, tc) => acc + puntosDeTestCase(tc), 0);
   const testResults: any[] = [];
 
   for (const testCase of testCases) {
@@ -222,7 +240,7 @@ export async function evaluateProgrammingTestCases(
       const passed = actualOutput === expectedOutput && result.exitCode === 0;
 
       if (passed) {
-        puntosObtenidos += testCase.puntos ?? 1;
+        puntosObtenidos += puntosDeTestCase(testCase);
       }
 
       testResults.push({
@@ -271,7 +289,7 @@ export interface ProgrammingFinishResult {
  */
 export async function prepareProgrammingFinishData(
   prisma: PrismaClient,
-  attempt: { examId: number; userId: number; partId: number }
+  attempt: { examId: number; userId: number; partId: number; attemptId: number }
 ): Promise<ProgrammingFinishResult> {
   // 🔒 Obtener el archivo principal guardado manualmente
   // Convención: main.py (Python), main.js (JavaScript) o main.c (C)
@@ -287,11 +305,14 @@ export async function prepareProgrammingFinishData(
   const MAIN_FILE_NAMES: Record<string, string> = { python: 'main.py', javascript: 'main.js', c: 'main.c' };
   const mainFileName = MAIN_FILE_NAMES[exam.lenguajeProgramacion as string] || 'main.js';
 
-  // Buscar el archivo principal guardado manualmente (versión "manual")
+  // Buscar el archivo principal guardado manualmente (versión "manual") de
+  // este intento y esta parte: no el de otra parte ni el de un intento anterior
   const mainFile = await prisma.examFile.findFirst({
     where: {
       examId: attempt.examId,
       userId: attempt.userId,
+      attemptId: attempt.attemptId,
+      partId: attempt.partId,
       filename: mainFileName,
       version: 'manual'
     },
@@ -389,11 +410,7 @@ export async function prepareMultipleChoiceFinishData(
   // exactamente el subconjunto de preguntas que le tocó a ESTE alumno (puede ser
   // menor al pool completo de la parte). Hay que calificar solo sobre esas,
   // nunca sobre el pool entero, o el denominador quedaría mal para el alumno.
-  const ordenPreguntas = Array.isArray(attempt?.ordenPreguntas) ? attempt!.ordenPreguntas as number[] : null;
-
-  const preguntasAEvaluar = parte && ordenPreguntas
-    ? parte.preguntas.filter(p => ordenPreguntas.includes(p.id))
-    : parte?.preguntas;
+  const preguntasAEvaluar = parte ? preguntasDelIntento(parte.preguntas, attempt?.ordenPreguntas) : undefined;
 
   if (preguntasAEvaluar && preguntasAEvaluar.length > 0) {
     // Puntaje ponderado: cada pregunta auto-corregible suma su `puntos` (peso)
@@ -585,6 +602,50 @@ async function loadAttemptForPartTransition(
  * nunca se confía en un índice provisto por el cliente, para que un
  * estudiante no pueda saltar partes ni reabrir una ya cerrada.
  */
+/** Puntaje de cada parte cerrada (índice → puntaje; null si la parte no tiene nota automática). */
+type PuntajesPartes = Record<string, number | null>;
+
+/**
+ * Lee los puntajes por parte de un intento. Los intentos que empezaron antes de
+ * existir `puntajesPartes` solo tienen en `puntaje` el de la última parte
+ * cerrada: se usa como mejor aproximación para esa parte.
+ */
+function leerPuntajesPartes(attempt: {
+  puntajesPartes: Prisma.JsonValue | null;
+  puntaje: number | null;
+  currentPartIndex: number;
+  partStatus: string;
+}): PuntajesPartes {
+  if (attempt.puntajesPartes && typeof attempt.puntajesPartes === 'object' && !Array.isArray(attempt.puntajesPartes)) {
+    return { ...(attempt.puntajesPartes as PuntajesPartes) };
+  }
+  const ultimaCerrada = attempt.partStatus === 'esperando_continuar'
+    ? attempt.currentPartIndex
+    : attempt.currentPartIndex - 1;
+  if (ultimaCerrada >= 0 && typeof attempt.puntaje === 'number') {
+    return { [ultimaCerrada]: attempt.puntaje };
+  }
+  return {};
+}
+
+/**
+ * Nota final: promedio simple de todas las partes del examen (no pondera por
+ * cantidad de preguntas ni test cases). Una parte sin puntaje registrado (no
+ * la llegó a abrir) cuenta 0; una parte cerrada sin nota automática (null) no
+ * entra en el promedio. Devuelve undefined si ninguna parte tiene nota.
+ */
+export function calcularPuntajeFinal(puntajes: PuntajesPartes, totalPartes: number): number | undefined {
+  const notas: number[] = [];
+  for (let i = 0; i < totalPartes; i++) {
+    const puntaje = puntajes[i];
+    if (puntaje === null) continue;
+    notas.push(typeof puntaje === 'number' ? puntaje : 0);
+  }
+  const hayAlgunaNota = Object.values(puntajes).some(p => typeof p === 'number');
+  if (!hayAlgunaNota || notas.length === 0) return undefined;
+  return notas.reduce((a, b) => a + b, 0) / notas.length;
+}
+
 export async function advancePart(
   prisma: PrismaClient,
   attemptId: number,
@@ -611,7 +672,8 @@ export async function advancePart(
 
   if (parte.tipo === 'multiple_choice') {
     const respuestas = body.respuestas || {};
-    const preguntaIds = parte.preguntas.map(p => p.id);
+    // Solo las preguntas que le tocaron al alumno: con pool sorteado no ve el resto
+    const preguntaIds = preguntasDelIntento(parte.preguntas, attempt.ordenPreguntas).map(p => p.id);
     const respondidas = new Set(Object.keys(respuestas).map(k => parseInt(k)));
     const faltantes = preguntaIds.filter(id => !respondidas.has(id));
     if (faltantes.length > 0) {
@@ -638,7 +700,8 @@ export async function advancePart(
     const result = await prepareProgrammingFinishData(prisma, {
       examId: attempt.examId,
       userId,
-      partId: parte.id
+      partId: parte.id,
+      attemptId
     });
     if (result.error) {
       return { error: result.error as PartAdvanceError };
@@ -647,12 +710,17 @@ export async function advancePart(
     partScore = partUpdateData.puntaje;
   }
 
+  // Cada parte cerrada guarda su propio puntaje; la nota final los promedia todos.
+  const puntajesPartes = leerPuntajesPartes(attempt);
+  puntajesPartes[attempt.currentPartIndex] = typeof partScore === 'number' ? partScore : null;
+
   if (!isLastPart) {
     const updated = await prisma.examAttempt.update({
       where: { id: attemptId },
       data: {
         partStatus: 'esperando_continuar',
         respuestasBorrador: Prisma.DbNull,
+        puntajesPartes,
         ...(partUpdateData.codigoProgramacion ? { codigoProgramacion: partUpdateData.codigoProgramacion } : {}),
         ...(partScore !== undefined ? { puntaje: partScore } : {})
       }
@@ -660,12 +728,8 @@ export async function advancePart(
     return { attempt: updated };
   }
 
-  // Última parte: finalizar el intento completo. El puntaje final es el
-  // promedio simple de los puntajes de las partes (simplificación deliberada;
-  // no pondera por cantidad de preguntas/test cases de cada parte).
-  const previousScore = attempt.puntaje;
-  const scores = [previousScore, partScore].filter((s): s is number => typeof s === 'number');
-  const finalScore = scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : undefined;
+  // Última parte: finalizar el intento completo con el promedio de todas las partes.
+  const finalScore = calcularPuntajeFinal(puntajesPartes, partes.length);
 
   const updated = await prisma.examAttempt.update({
     where: { id: attemptId },
@@ -674,6 +738,7 @@ export async function advancePart(
       partStatus: 'finalizada',
       finishedAt: new Date(),
       respuestasBorrador: Prisma.DbNull,
+      puntajesPartes,
       ...(partUpdateData.codigoProgramacion ? { codigoProgramacion: partUpdateData.codigoProgramacion } : {}),
       ...(partUpdateData.testResults ? { testResults: partUpdateData.testResults } : {}),
       ...(finalScore !== undefined ? { puntaje: finalScore } : {})
@@ -837,19 +902,26 @@ export async function getAttemptStatus(
   attemptId: number,
   userId: number
 ) {
-  const attempt = await prisma.examAttempt.findUnique({
+  const buscarIntento = () => prisma.examAttempt.findUnique({
     where: { id: attemptId },
     include: {
       examWindow: true,
       exam: { select: { _count: { select: { partes: true } } } }
     }
   });
+  let attempt = await buscarIntento();
 
   if (!attempt) {
     return { error: { status: 404, error: "Intento no encontrado" } as PartAdvanceError };
   }
   if (attempt.userId !== userId) {
     return { error: { status: 403, error: "No autorizado" } as PartAdvanceError };
+  }
+
+  // Si la ventana venció y el intento quedó en curso, se entrega ahora: así el
+  // alumno ve "finalizado" y no un examen cerrado sin entregar.
+  if (attempt.estado === 'en_progreso' && await finalizarSiVencido(prisma, attemptId)) {
+    attempt = (await buscarIntento())!;
   }
 
   const nextIndex = attempt.currentPartIndex + 1;
@@ -865,7 +937,14 @@ export async function getAttemptStatus(
       currentPartIndex: attempt.currentPartIndex,
       examenCerrado: attempt.examWindow ? !isWindowOpenForAttempts(attempt.examWindow, minutosExtra) : false,
       siguienteParteHabilitada: hayParteSiguiente && (!attempt.examWindow || isNextPartUnlocked(attempt.examWindow, attempt, nextIndex)),
-      modoAvanceParte: attempt.examWindow?.modoAvanceParte ?? 'libre'
+      modoAvanceParte: attempt.examWindow?.modoAvanceParte ?? 'libre',
+      // Fin del examen para este alumno (horario + sus minutos extra), para que
+      // el front muestre el tiempo restante. null en ventanas sin tiempo.
+      // serverNow permite al front corregir la diferencia con su reloj.
+      finAt: attempt.examWindow && !attempt.examWindow.sinTiempo && attempt.examWindow.fechaInicio && attempt.examWindow.duracion
+        ? finConExtension(attempt.examWindow, minutosExtra).toISOString()
+        : null,
+      serverNow: new Date().toISOString()
     }
   };
 }
@@ -887,13 +966,11 @@ async function forceFinishAttempt(prisma: PrismaClient, attemptId: number) {
 
   const partes = attempt.exam.partes;
   const parte = partes[attempt.currentPartIndex];
-  const scores: number[] = [];
   const updateData: any = {};
 
-  // Puntaje de la parte anterior ya cerrada (mismo criterio que advancePart).
-  if (attempt.currentPartIndex > 0 && typeof attempt.puntaje === 'number') {
-    scores.push(attempt.puntaje);
-  }
+  // Partes ya cerradas (mismo registro que advancePart). Si estaba esperando
+  // continuar, la parte actual ya está cerrada y su puntaje registrado.
+  const puntajesPartes = leerPuntajesPartes(attempt);
 
   if (parte && attempt.partStatus === 'en_curso') {
     if (parte.tipo === 'multiple_choice') {
@@ -901,44 +978,41 @@ async function forceFinishAttempt(prisma: PrismaClient, attemptId: number) {
         ? attempt.respuestasBorrador as Record<string, any>
         : {};
       const mcData = await prepareMultipleChoiceFinishData(prisma, attemptId, parte.id, borrador);
-      if (typeof mcData.puntaje === 'number') scores.push(mcData.puntaje);
+      puntajesPartes[attempt.currentPartIndex] = typeof mcData.puntaje === 'number' ? mcData.puntaje : null;
     } else if (parte.tipo === 'programming') {
       const result = await prepareProgrammingFinishData(prisma, {
         examId: attempt.examId,
         userId: attempt.userId,
-        partId: parte.id
+        partId: parte.id,
+        attemptId
       });
       if (result.updateData) {
         Object.assign(updateData, {
           codigoProgramacion: result.updateData.codigoProgramacion,
           ...(result.updateData.testResults ? { testResults: result.updateData.testResults } : {})
         });
-        if (typeof result.updateData.puntaje === 'number') scores.push(result.updateData.puntaje);
+        puntajesPartes[attempt.currentPartIndex] = typeof result.updateData.puntaje === 'number' ? result.updateData.puntaje : null;
       } else {
         // Sin archivo principal guardado: la parte cuenta 0.
-        scores.push(0);
+        puntajesPartes[attempt.currentPartIndex] = 0;
       }
     }
-  } else if (attempt.partStatus === 'esperando_continuar' && attempt.currentPartIndex === 0 && typeof attempt.puntaje === 'number') {
-    // Cerró la primera parte y estaba esperando continuar: su puntaje ya está en `puntaje`.
-    scores.push(attempt.puntaje);
   }
 
-  // Partes que nunca abrió cuentan 0.
-  for (let i = attempt.currentPartIndex + 1; i < partes.length; i++) {
-    scores.push(0);
-  }
+  // Las partes que nunca abrió cuentan 0 (calcularPuntajeFinal las completa).
+  const finalScore = calcularPuntajeFinal(puntajesPartes, partes.length);
 
-  const finalScore = scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : undefined;
-
-  await prisma.examAttempt.update({
-    where: { id: attemptId },
+  // Condicionado a 'en_progreso': si otro proceso (otra instancia, el barrido
+  // automático o el cierre manual) ya lo finalizó, esta escritura no hace nada.
+  await prisma.examAttempt.updateMany({
+    where: { id: attemptId, estado: 'en_progreso' },
     data: {
       ...updateData,
       estado: 'finalizado',
       partStatus: 'finalizada',
       finishedAt: new Date(),
       respuestasBorrador: Prisma.DbNull,
+      puntajesPartes,
       ...(finalScore !== undefined ? { puntaje: finalScore } : {})
     }
   });
@@ -954,6 +1028,15 @@ export async function closeExamWindow(prisma: PrismaClient, windowId: number) {
     data: { estado: 'finalizada' }
   });
 
+  return finalizarIntentosEnCurso(prisma, windowId);
+}
+
+/**
+ * Finaliza y corrige los intentos que siguen en curso en una ventana ya
+ * finalizada (cierre manual del profesor o vencimiento del horario). Es
+ * idempotente: un intento ya finalizado no se vuelve a tocar.
+ */
+export async function finalizarIntentosEnCurso(prisma: PrismaClient, windowId: number) {
   const intentosEnCurso = await prisma.examAttempt.findMany({
     where: { examWindowId: windowId, estado: 'en_progreso' },
     select: { id: true }
@@ -973,23 +1056,60 @@ export async function closeExamWindow(prisma: PrismaClient, windowId: number) {
 }
 
 /**
+ * Un intento está vencido si su ventana fue finalizada o, en ventanas con
+ * tiempo, si ya pasó el fin del horario más los minutos extra de ese alumno.
+ * Una ventana desactivada o que todavía no empezó no vence el intento.
+ */
+function intentoVencido(
+  window: { estado: string; sinTiempo: boolean; fechaInicio: Date | null; duracion: number | null },
+  minutosExtra: number
+): boolean {
+  if (window.estado === 'finalizada') return true;
+  if (window.sinTiempo || !window.fechaInicio || !window.duracion) return false;
+  return Date.now() > finConExtension(window, minutosExtra).getTime();
+}
+
+/**
+ * Respaldo del cierre automático: si el intento sigue en curso pero su ventana
+ * ya venció, lo finaliza en el momento. Devuelve true si lo finalizó.
+ */
+export async function finalizarSiVencido(prisma: PrismaClient, attemptId: number): Promise<boolean> {
+  const attempt = await prisma.examAttempt.findUnique({
+    where: { id: attemptId },
+    include: { examWindow: true }
+  });
+  if (!attempt || attempt.estado !== 'en_progreso' || !attempt.examWindow) return false;
+
+  const minutosExtra = attempt.examWindow.sinTiempo
+    ? 0
+    : await getMinutosExtra(prisma, attempt.examWindow.id, attempt.id);
+  if (!intentoVencido(attempt.examWindow, minutosExtra)) return false;
+
+  await forceFinishAttempt(prisma, attemptId);
+  return true;
+}
+
+/**
  * Obtiene los archivos guardados por el estudiante para un examen de programación,
  * usados al mostrar los resultados de un intento finalizado.
  */
 export async function getExamFilesForResults(
   prisma: PrismaClient,
   examId: number,
-  userId: number
+  userId: number,
+  attemptId: number
 ) {
   return prisma.examFile.findMany({
     where: {
       examId,
-      userId
+      userId,
+      attemptId
     },
     select: {
       id: true,
       filename: true,
       content: true,
+      partId: true,
       createdAt: true,
       updatedAt: true
     },
@@ -1006,12 +1126,14 @@ export async function getExamFilesForResults(
 export async function getExamFilesForProfessorView(
   prisma: PrismaClient,
   examId: number,
-  userId: number
+  userId: number,
+  attemptId: number
 ) {
   const manualFiles = await prisma.examFile.findMany({
     where: {
       examId,
       userId,
+      attemptId,
       version: 'manual'
     },
     select: {
@@ -1019,6 +1141,7 @@ export async function getExamFilesForProfessorView(
       filename: true,
       content: true,
       version: true,
+      partId: true,
       createdAt: true,
       updatedAt: true
     },
@@ -1031,6 +1154,7 @@ export async function getExamFilesForProfessorView(
     where: {
       examId,
       userId,
+      attemptId,
       version: 'submission'
     },
     select: {
@@ -1038,6 +1162,7 @@ export async function getExamFilesForProfessorView(
       filename: true,
       content: true,
       version: true,
+      partId: true,
       createdAt: true,
       updatedAt: true
     },

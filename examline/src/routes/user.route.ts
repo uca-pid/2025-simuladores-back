@@ -167,18 +167,29 @@ router.post('/login', loginRateLimit, async (req, res) => {
   // Restablecer contraseña con token
   router.post('/reset-password/:token', async (req, res) => {
     const { token } = req.params;
-    const { password } = req.body;
+    const { password, email } = req.body;
 
     try {
       const errorPassword = validarFortalezaPassword(password);
       if (errorPassword) {
         return res.status(400).json({ error: errorPassword });
       }
+      if (!email || typeof email !== 'string') {
+        return res.status(400).json({ error: 'Ingresá tu email para confirmar el cambio.' });
+      }
 
       const user = await prisma.user.findUnique({ where: { resetToken: token } });
 
       if (!user || !user.resetTokenExpiry || user.resetTokenExpiry < new Date()) {
         return res.status(400).json({ error: 'El link de recuperación es inválido o expiró.' });
+      }
+
+      // El front hashea la contraseña nueva usando el email tipeado como sal (igual
+      // que en el login). Si no es el email de la cuenta, el hash guardado nunca
+      // coincidiría al iniciar sesión y la cuenta quedaría bloqueada: se rechaza
+      // sin consumir el link, para que pueda corregirlo y volver a intentar.
+      if (email.trim().toLowerCase() !== user.email.trim().toLowerCase()) {
+        return res.status(400).json({ error: 'El email no corresponde a este link de recuperación.' });
       }
 
       const doubleHashedPassword = await hashearPassword(password);

@@ -3,6 +3,8 @@ import { descargarDataset, esNombreDeDatasetValido, esUrlDeDatasetValida, valida
 import CodeExecutionService from "./codeExecution.service.ts";
 import { finConExtension, getMinutosExtra } from "./examTimeExtension.service.ts";
 import { prepararPreguntaParaAlumno } from "../utils/ofuscacionOpciones.ts";
+import { preguntasDelIntento } from "../utils/preguntasDelIntento.ts";
+import { saveReferenceSolutionFiles } from "./examFiles.service.ts";
 
 /**
  * Descarga todos los archivos de dataset asociados a un examen (si tiene),
@@ -132,6 +134,14 @@ function validatePregunta(pregunta: any, partIndex: number, pIndex: number): Exa
   return null;
 }
 
+/** Guarda los puntos de cada test case como número (el front los manda como texto). */
+function normalizarTestCases(testCases: any): any[] {
+  if (!Array.isArray(testCases)) return [];
+  return testCases.map((tc: any) =>
+    tc?.puntos !== undefined && tc?.puntos !== null ? { ...tc, puntos: Number(tc.puntos) } : tc
+  );
+}
+
 function validatePart(parte: any, index: number): ExamValidationError | null {
   const {
     tipo,
@@ -179,6 +189,16 @@ function validatePart(parte: any, index: number): ExamValidationError | null {
     if (errorDatasets) {
       return { status: 400, error: `Parte ${index + 1}: ${errorDatasets}` };
     }
+
+    // Mismo criterio que el puntaje de las preguntas: si se indica, tiene que
+    // ser un número mayor a 0 (un campo vacío llega como "" y rompe la suma).
+    const tcConPuntosInvalidos = testCases.findIndex((tc: any) =>
+      tc?.puntos !== undefined && tc?.puntos !== null &&
+      (String(tc.puntos).trim() === '' || !Number.isFinite(Number(tc.puntos)) || Number(tc.puntos) <= 0)
+    );
+    if (tcConPuntosInvalidos !== -1) {
+      return { status: 400, error: `Parte ${index + 1}, test case ${tcConPuntosInvalidos + 1}: los puntos deben ser un número mayor a 0` };
+    }
   } else if (tipo === 'multiple_choice') {
     if (!preguntas || preguntas.length === 0) {
       return { status: 400, error: `Parte ${index + 1}: se requieren preguntas` };
@@ -212,6 +232,14 @@ function validatePart(parte: any, index: number): ExamValidationError | null {
         if (n > counts[nivel]) {
           return { status: 400, error: `Parte ${index + 1}: pediste sortear ${n} pregunta(s) de dificultad '${nivel}' pero el pool solo tiene ${counts[nivel]}` };
         }
+      }
+
+      // Con el sorteo por dificultad, las tres cantidades en 0 dejarían la parte
+      // vacía para todos los alumnos.
+      const usaSorteoPorDificultad = cantidadPreguntas === undefined || cantidadPreguntas === null;
+      const totalPedido = pedidos.reduce((acc, [, cantidad]) => acc + (cantidad ?? 0), 0);
+      if (usaSorteoPorDificultad && totalPedido < 1) {
+        return { status: 400, error: `Parte ${index + 1}: el sorteo por dificultad tiene que incluir al menos una pregunta` };
       }
     }
   }
@@ -286,7 +314,7 @@ export async function createExam(
           ? parte.datasetFiles.filter((f: any) => f?.url && f?.nombre)
           : null;
         partData.codigoInicial = parte.codigoInicial || '';
-        partData.testCases = parte.testCases || [];
+        partData.testCases = normalizarTestCases(parte.testCases);
         partData.solucionReferencia = parte.solucionReferencia || null;
       } else if (parte.tipo === 'multiple_choice') {
         const poolDefinido = [parte.cantidadFaciles, parte.cantidadMedias, parte.cantidadDificiles, parte.cantidadPreguntas]
@@ -331,29 +359,7 @@ export async function createExam(
     const filesWithContent = referenceFiles.filter((f: any) => f.filename && f.content && f.content.trim());
 
     if (filesWithContent.length > 0) {
-      await Promise.all(filesWithContent.map((file: any) =>
-        prisma.examFile.upsert({
-          where: {
-            examId_userId_filename_version: {
-              examId: examen.id,
-              userId: profesorId,
-              filename: file.filename,
-              version: 'reference_solution'
-            }
-          },
-          update: {
-            content: file.content,
-            updatedAt: new Date()
-          },
-          create: {
-            examId: examen.id,
-            userId: profesorId,
-            filename: file.filename,
-            content: file.content,
-            version: 'reference_solution'
-          }
-        })
-      ));
+      await saveReferenceSolutionFiles(prisma, examen.id, profesorId, filesWithContent);
     }
   }
 
@@ -404,6 +410,20 @@ export async function getExamsForUser(
   });
 
   return { exams };
+}
+
+/** Tipos de pregunta cuya respuesta correcta se guarda en `opciones`, no en `correcta`. */
+const TIPOS_RESPUESTA_EN_OPCIONES = ['short_answer', 'numeric'];
+
+/**
+ * En short_answer `opciones` son las respuestas aceptadas y en numeric es
+ * [valorCorrecto, tolerancia]: el alumno no puede recibirlas. El front no usa
+ * `opciones` para dibujar estos tipos, así que se mandan vacías.
+ */
+function ocultarRespuestaEnOpciones<T extends { tipo?: string | null; opciones?: any }>(pregunta: T): T {
+  return pregunta.tipo && TIPOS_RESPUESTA_EN_OPCIONES.includes(pregunta.tipo)
+    ? { ...pregunta, opciones: [] }
+    : pregunta;
 }
 
 /**
@@ -577,8 +597,14 @@ export async function getExamById(
 
       // 🔒 SEGURIDAD: NO enviar respuestas correctas ni datos de test cases de la parte actual,
       // y mandar las opciones ya mezcladas para este alumno (ver ofuscacionOpciones.ts)
-      const preguntas = Array.isArray(parteSinSolucion.preguntas)
-        ? parteSinSolucion.preguntas.map((pregunta: any) => prepararPreguntaParaAlumno(pregunta, userId, examId))
+      // Solo las preguntas que le tocaron (pool sorteado) y en su orden. Sin
+      // intento todavía no hay sorteo: no se manda ninguna (el front inicia el
+      // intento antes de pedir las preguntas). prepararPreguntaParaAlumno saca
+      // correcta/correctas (salvo la cantidad de conceptos en matching, ticket
+      // #54) y ocultarRespuestaEnOpciones las respuestas de short_answer/numeric.
+      const preguntas = attempt && Array.isArray(parteSinSolucion.preguntas)
+        ? preguntasDelIntento(parteSinSolucion.preguntas, attempt?.ordenPreguntas)
+            .map((pregunta: any) => prepararPreguntaParaAlumno(ocultarRespuestaEnOpciones(pregunta), userId, examId))
         : [];
 
       const testCases = Array.isArray(parteSinSolucion.testCases)
@@ -635,7 +661,7 @@ export async function getExamForSEBPreview(prisma: PrismaClient, examId: number,
     testCases: Array.isArray(testCases) ? testCases.map((tc: any) => ({ description: tc.description || 'Test case' })) : [],
     preguntas: preguntas.map(({ correcta, correctas, ...pregunta }) =>
       // En matching y fill_in_blank 'correcta' es una cantidad que el alumno necesita
-      (pregunta.tipo === 'matching' || pregunta.tipo === 'fill_in_blank') ? { ...pregunta, correcta } : pregunta
+      (pregunta.tipo === 'matching' || pregunta.tipo === 'fill_in_blank') ? { ...pregunta, correcta } : ocultarRespuestaEnOpciones(pregunta)
     ),
   }));
 
@@ -756,7 +782,7 @@ export async function updateExam(
             ? parte.datasetFiles.filter((f: any) => f?.url && f?.nombre)
             : null;
           partData.codigoInicial = parte.codigoInicial || '';
-          partData.testCases = parte.testCases || [];
+          partData.testCases = normalizarTestCases(parte.testCases);
           partData.solucionReferencia = parte.solucionReferencia || null;
         } else if (parte.tipo === 'multiple_choice') {
           const poolDefinido = [parte.cantidadFaciles, parte.cantidadMedias, parte.cantidadDificiles, parte.cantidadPreguntas]
@@ -796,29 +822,7 @@ export async function updateExam(
     const filesWithContent = referenceFiles.filter((f: any) => f.filename && f.content && f.content.trim());
 
     if (filesWithContent.length > 0) {
-      await Promise.all(filesWithContent.map((file: any) =>
-        prisma.examFile.upsert({
-          where: {
-            examId_userId_filename_version: {
-              examId,
-              userId: profesorId,
-              filename: file.filename,
-              version: 'reference_solution'
-            }
-          },
-          update: {
-            content: file.content,
-            updatedAt: new Date()
-          },
-          create: {
-            examId,
-            userId: profesorId,
-            filename: file.filename,
-            content: file.content,
-            version: 'reference_solution'
-          }
-        })
-      ));
+      await saveReferenceSolutionFiles(prisma, examId, profesorId, filesWithContent);
     }
   }
 

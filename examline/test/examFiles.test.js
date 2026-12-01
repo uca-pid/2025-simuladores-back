@@ -49,6 +49,7 @@ app.use("/exam-files", ExamFilesRoute(prismaMock));
 describe("ExamFilesRoute", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    prismaMock.examAttempt.findFirst.mockResolvedValue(intentoEnCurso());
   });
 
   describe("GET /:examId/files", () => {
@@ -98,7 +99,7 @@ describe("ExamFilesRoute", () => {
     it("guarda el archivo si el alumno está rindiendo la parte de programación", async () => {
       alumnoRindiendo();
       prismaMock.examFile.findFirst.mockResolvedValue({ id: 1 }); // ya existía
-      prismaMock.examFile.upsert.mockResolvedValue({ id: 1, filename: "main.py", content: "print('ok')" });
+      prismaMock.examFile.update.mockResolvedValue({ id: 1, filename: "main.py", content: "print('ok')" });
 
       const res = await request(app)
         .post("/exam-files/1/files")
@@ -106,7 +107,10 @@ describe("ExamFilesRoute", () => {
 
       expect(res.statusCode).toBe(200);
       expect(res.body).toHaveProperty("filename", "main.py");
-      expect(prismaMock.examFile.upsert.mock.calls[0][0].create.version).toBe("manual");
+      expect(prismaMock.examFile.findFirst).toHaveBeenLastCalledWith({
+        where: expect.objectContaining({ filename: "main.py", version: "manual" }),
+      });
+      expect(prismaMock.examFile.update).toHaveBeenCalledWith({ where: { id: 1 }, data: { content: "print('ok')" } });
     });
 
     it("should return 400 if filename missing", async () => {
@@ -124,7 +128,8 @@ describe("ExamFilesRoute", () => {
       const res = await request(app).post("/exam-files/1/files").send({ filename: "main.py", content: "trampa" });
 
       expect(res.statusCode).toBe(403);
-      expect(prismaMock.examFile.upsert).not.toHaveBeenCalled();
+      expect(prismaMock.examFile.create).not.toHaveBeenCalled();
+      expect(prismaMock.examFile.update).not.toHaveBeenCalled();
     });
 
     it("antes del examen (ventana no abierta) no se puede editar (ticket #65)", async () => {
@@ -133,7 +138,8 @@ describe("ExamFilesRoute", () => {
       const res = await request(app).post("/exam-files/1/files").send({ filename: "main.py", content: "x" });
 
       expect(res.statusCode).toBe(403);
-      expect(prismaMock.examFile.upsert).not.toHaveBeenCalled();
+      expect(prismaMock.examFile.create).not.toHaveBeenCalled();
+      expect(prismaMock.examFile.update).not.toHaveBeenCalled();
     });
 
     it("con la parte entregada esperando continuar no se puede editar", async () => {
@@ -150,7 +156,8 @@ describe("ExamFilesRoute", () => {
         const res = await request(app).post("/exam-files/1/files").send({ filename: "main.py", content: "x", version });
         expect(res.statusCode).toBe(400);
       }
-      expect(prismaMock.examFile.upsert).not.toHaveBeenCalled();
+      expect(prismaMock.examFile.create).not.toHaveBeenCalled();
+      expect(prismaMock.examFile.update).not.toHaveBeenCalled();
     });
 
     it("rechaza nombres inválidos y contenido demasiado grande", async () => {
@@ -172,7 +179,8 @@ describe("ExamFilesRoute", () => {
       const res = await request(app).post("/exam-files/1/files").send({ filename: "otro.py", content: "x" });
 
       expect(res.statusCode).toBe(400);
-      expect(prismaMock.examFile.upsert).not.toHaveBeenCalled();
+      expect(prismaMock.examFile.create).not.toHaveBeenCalled();
+      expect(prismaMock.examFile.update).not.toHaveBeenCalled();
     });
   });
 
@@ -256,6 +264,57 @@ describe("ExamFilesRoute", () => {
     });
   });
 
+  describe("archivos por intento y parte", () => {
+    // alumnoRindiendo(): intento 99, rindiendo la parte 101
+    it("lee solo los archivos del intento y la parte en curso", async () => {
+      alumnoRindiendo();
+      prismaMock.examFile.findMany.mockResolvedValue([]);
+
+      await request(app).get("/exam-files/1/files");
+
+      expect(prismaMock.examFile.findMany).toHaveBeenCalledWith(expect.objectContaining({
+        where: { examId: 1, userId: 1, attemptId: 99, partId: 101, version: "manual" },
+      }));
+    });
+
+    it("guarda el archivo en el intento y la parte en curso", async () => {
+      alumnoRindiendo();
+      prismaMock.examFile.findFirst.mockResolvedValue(null);
+      prismaMock.examFile.create.mockResolvedValue({ id: 1, filename: "main.py" });
+
+      await request(app).post("/exam-files/1/files").send({ filename: "main.py", content: "x" });
+
+      expect(prismaMock.examFile.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ attemptId: 99, partId: 101, filename: "main.py", version: "manual" }),
+      });
+    });
+
+    it("el máximo de archivos se cuenta por intento y parte", async () => {
+      alumnoRindiendo();
+      prismaMock.examFile.findFirst.mockResolvedValue(null);
+      prismaMock.examFile.create.mockResolvedValue({ id: 1, filename: "main.py" });
+
+      await request(app).post("/exam-files/1/files").send({ filename: "main.py", content: "x" });
+
+      expect(prismaMock.examFile.count).toHaveBeenCalledWith({
+        where: { examId: 1, userId: 1, attemptId: 99, partId: 101, version: "manual" },
+      });
+    });
+
+    it("sin intento en curso no devuelve archivos ni deja guardar", async () => {
+      alumnoRindiendo();
+      prismaMock.examAttempt.findFirst.mockResolvedValue(null);
+
+      const get = await request(app).get("/exam-files/1/files");
+      const post = await request(app).post("/exam-files/1/files").send({ filename: "main.py", content: "x" });
+
+      expect(get.body).toEqual([]);
+      expect(prismaMock.examFile.findMany).not.toHaveBeenCalled();
+      expect(post.statusCode).toBe(403);
+      expect(prismaMock.examFile.create).not.toHaveBeenCalled();
+    });
+  });
+
   describe("Professor reference solution endpoints", () => {
     beforeEach(() => {
       // Cambiar usuario a profesor
@@ -272,7 +331,8 @@ describe("ExamFilesRoute", () => {
     });
 
     it("POST /:examId/reference-solution should save reference files", async () => {
-      prismaMock.examFile.upsert.mockResolvedValue({ id: 1, filename: "main.py" });
+      prismaMock.examFile.findFirst.mockResolvedValue(null);
+      prismaMock.examFile.create.mockResolvedValue({ id: 1, filename: "main.py" });
 
       const res = await request(app)
         .post("/exam-files/1/reference-solution")
