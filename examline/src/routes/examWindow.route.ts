@@ -491,6 +491,9 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
       if (!existingWindow) {
         return res.status(404).json({ error: 'Ventana no encontrada o no tienes permisos' });
       }
+      if (modoAvanceParte !== undefined && !MODOS_AVANCE_PARTE.includes(modoAvanceParte)) {
+        return res.status(400).json({ error: 'Modo de avance entre partes inválido' });
+      }
 
       const updateData: any = {};
 
@@ -513,41 +516,43 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
       }
       Object.assign(updateData, submittedSEBSettings);
 
-      const usaSEBEnabled = usaSEB !== undefined ? Boolean(usaSEB) : existingWindow.usaSEB;
+      const usaSEBEnabled = usaSEB !== undefined
+        ? Boolean(usaSEB)
+        : Boolean(existingWindow.exam.usaSEB);
+      updateData.usaSEB = usaSEBEnabled;
       if (usaSEBEnabled) {
         if (!existingWindow.sebQuitUrl && !submittedSEBSettings.sebQuitUrl) {
           updateData.sebQuitUrl = DEFAULT_SEB_QUIT_URL;
         }
-        if (!existingWindow.sebQuitPassword && !submittedSEBSettings.sebQuitPassword) {
+        if (
+          (!existingWindow.sebQuitPassword || existingWindow.sebQuitPassword.trim().length < MIN_SEB_PASSWORD_LENGTH) &&
+          !submittedSEBSettings.sebQuitPassword
+        ) {
           updateData.sebQuitPassword = generateSEBPassword();
         }
-        if (!existingWindow.sebSettingsPassword && !submittedSEBSettings.sebSettingsPassword) {
+        if (
+          (!existingWindow.sebSettingsPassword || existingWindow.sebSettingsPassword.trim().length < MIN_SEB_PASSWORD_LENGTH) &&
+          !submittedSEBSettings.sebSettingsPassword
+        ) {
           updateData.sebSettingsPassword = generateSEBPassword();
         }
       }
+
+      const examSEBData: any = {
+        usaSEB: usaSEBEnabled,
+        ...(kioskMode !== undefined ? { kioskMode: Number(kioskMode) } : {}),
+        ...getSharedSEBSettings(submittedSEBSettings),
+      };
+      await prisma.exam.update({
+        where: { id: existingWindow.examId },
+        data: examSEBData,
+      });
+      await prisma.examWindow.updateMany({
+        where: { examId: existingWindow.examId },
+        data: examSEBData,
+      });
+
       if (modoAvanceParte !== undefined) {
-        if (!MODOS_AVANCE_PARTE.includes(modoAvanceParte)) {
-          return res.status(400).json({ error: 'Modo de avance entre partes inválido' });
-        }
-
-        const examSEBData: any = {};
-        if (usaSEB !== undefined) examSEBData.usaSEB = Boolean(usaSEB);
-        if (kioskMode !== undefined) examSEBData.kioskMode = Number(kioskMode);
-        Object.assign(examSEBData, getSharedSEBSettings(submittedSEBSettings));
-
-        if (Object.keys(examSEBData).length > 0) {
-          await prisma.exam.update({
-            where: { id: existingWindow.examId },
-            data: examSEBData,
-          });
-
-          // Mantener las ventanas sincronizadas con el examen para compatibilidad
-          // con respuestas y clientes que todavía lean estos campos desde window.
-          await prisma.examWindow.updateMany({
-            where: { examId: existingWindow.examId },
-            data: examSEBData,
-          });
-        }
         updateData.modoAvanceParte = modoAvanceParte;
         if (modoAvanceParte === 'codigo' && !existingWindow.codigoParte) {
           updateData.codigoParte = generateCodigoParte();
