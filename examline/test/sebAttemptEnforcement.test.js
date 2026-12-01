@@ -26,23 +26,29 @@ const prismaMock = {
 const app = express();
 app.use("/exam-attempts", ExamAttemptRoute(prismaMock));
 
-describe("SEB enforcement for student attempt checks", () => {
+describe("SEB enforcement for student attempt status", () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
 
-  it("rejects checking an SEB-protected window without an exchange session and config hash", async () => {
-    prismaMock.exam.findUnique.mockResolvedValue({ usaSEB: true });
-    prismaMock.examWindow.findUnique.mockResolvedValue({
-      id: 9,
-      examId: 42,
-      usaSEB: true,
+  it("allows a student to check only their own attempt metadata outside SEB", async () => {
+    prismaMock.examAttempt.findFirst.mockResolvedValue({
+      id: 24,
+      estado: "finalizado",
     });
 
     const response = await request(app).get("/exam-attempts/check/42?windowId=9");
 
-    expect(response.statusCode).toBe(403);
-    expect(response.body.error).toMatch(/Safe Exam Browser/);
-    expect(prismaMock.examAttempt.findFirst).not.toHaveBeenCalled();
+    expect(response.statusCode).toBe(200);
+    expect(response.body).toEqual({
+      hasAttempt: true,
+      attempt: { id: 24, estado: "finalizado" },
+    });
+    expect(prismaMock.examAttempt.findFirst).toHaveBeenCalledWith({
+      where: { userId: 7, examId: 42, examWindowId: 9 },
+      select: { id: true, estado: true },
+    });
+    expect(prismaMock.exam.findUnique).not.toHaveBeenCalled();
+    expect(prismaMock.examWindow.findUnique).not.toHaveBeenCalled();
   });
 });
