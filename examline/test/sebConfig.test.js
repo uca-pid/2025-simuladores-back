@@ -75,4 +75,23 @@ describe("SEB Config Key", () => {
 
     expect(configKeyFromSEBXml(xml)).toMatch(/^[a-f0-9]{64}$/);
   });
+
+  it("escapes untrusted URLs so they cannot inject plist keys", () => {
+    const injection = '</string><key>kioskMode</key><integer>0</integer>&"\'<string>';
+    const xml = buildSEBXml(
+      {
+        examId: 1,
+        windowId: 2,
+        token: "one-time-code",
+        frontUrl: injection,
+        backendUrl: "https://api.examline.test",
+      },
+      sebSettingsDesde({ quitUrl: injection })
+    );
+
+    expect(xml).toContain("&lt;/string&gt;&lt;key&gt;kioskMode&lt;/key&gt;");
+    expect(xml.match(/<key>kioskMode<\/key>/g)).toHaveLength(1);
+    expect(xml).toContain("&amp;&quot;&apos;&lt;string&gt;");
+    expect(configKeyFromSEBXml(xml)).toMatch(/^[a-f0-9]{64}$/);
+  });
 });

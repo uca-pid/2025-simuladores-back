@@ -85,6 +85,15 @@ model SEBExchangeCode {
   createdAt    DateTime  @default(now())
 }
 
+model SEBConfigFile {
+  id        String   @id
+  plist     String   @db.Text
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
+}
+
 model ExamPart {
   id                     Int        @id @default(autoincrement())
   examId                 Int

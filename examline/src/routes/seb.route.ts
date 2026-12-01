@@ -20,13 +20,22 @@ const ExamStartRoute = (prisma: PrismaClient) => {
   const router = Router()
   const FRONTEND_URL1 = process.env.FRONTEND_URL || "http://localhost:3000"
   const BACKEND_URL = process.env.BACKEND_URL || `http://localhost:${process.env.PORT || 4000}`
-  const temporarySEBFiles = new Map<string, { plist: string; expiresAt: number }>()
+
+  const storeSEBConfigFile = async (id: string, plist: string) => {
+    const now = new Date()
+    await prisma.sEBConfigFile.deleteMany({ where: { expiresAt: { lte: now } } })
+    await prisma.sEBConfigFile.create({
+      data: { id, plist, expiresAt: new Date(now.getTime() + 10 * 60 * 1000) }
+    })
+  }
 
   router.get("/file/:fileId", async (req: Request, res: Response) => {
     const fileId = decodeURIComponent(req.params.fileId).replace(/\.seb$/i, "")
-    const entry = temporarySEBFiles.get(fileId)
-    if (!entry || entry.expiresAt <= Date.now()) {
-      temporarySEBFiles.delete(fileId)
+    const entry = await prisma.sEBConfigFile.findUnique({ where: { id: fileId } })
+    if (!entry || entry.expiresAt <= new Date()) {
+      if (entry) {
+        await prisma.sEBConfigFile.deleteMany({ where: { id: fileId, expiresAt: { lte: new Date() } } })
+      }
       return res.status(404).send("Archivo SEB vencido")
     }
     res.setHeader("Content-Type", "application/x-safeexambrowser-config")
@@ -111,7 +120,7 @@ const ExamStartRoute = (prisma: PrismaClient) => {
 
     const fileName = `examen_${examId}_${windowId}_${crypto.randomUUID()}.seb`
     const fileId = crypto.randomBytes(32).toString("hex")
-    temporarySEBFiles.set(fileId, { plist: sebPlist, expiresAt: Date.now() + 10 * 60 * 1000 })
+    await storeSEBConfigFile(fileId, sebPlist)
     const backendHost = BACKEND_URL.replace(/^https?:\/\//, '')
     res.setHeader("Cache-Control", "no-store")
     res.json({
@@ -226,7 +235,7 @@ const ExamStartRoute = (prisma: PrismaClient) => {
 
     const fileName = `prueba_${crypto.randomUUID()}.seb`
     const fileId = crypto.randomBytes(32).toString("hex")
-    temporarySEBFiles.set(fileId, { plist: sebPlist, expiresAt: Date.now() + 10 * 60 * 1000 })
+    await storeSEBConfigFile(fileId, sebPlist)
     const backendHost = BACKEND_URL.replace(/^https?:\/\//, '')
     res.setHeader("Cache-Control", "no-store")
     res.json({
