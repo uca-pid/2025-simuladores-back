@@ -23,7 +23,7 @@ CROSS JOIN LATERAL jsonb_each(
 ) AS answers("key", "value")
 INNER JOIN "public"."Pregunta" AS question
     ON question."id"::TEXT = answers."key"
-WHERE answers."key" ~ '^[0-9]+$'
+WHERE answers."key" ~ '^[0-9]+$';
 
 -- CreateIndex
 CREATE INDEX "RespuestaEstudiante_attemptId_idx" ON "public"."RespuestaEstudiante"("attemptId");
