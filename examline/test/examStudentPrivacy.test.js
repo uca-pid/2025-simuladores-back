@@ -126,4 +126,25 @@ describe("student exam question privacy", () => {
     expect(parte2).toEqual({ id: 2, examId: 42, orden: 2, tipo: "programming", preguntas: [], testCases: undefined });
     expect(JSON.stringify(result.exam)).not.toMatch(/consigna secreta|datos\.csv|viejo\.csv|pista|solución/);
   });
+
+  it("no manda al alumno las contraseñas de SEB del examen (#48)", async () => {
+    const exam = {
+      id: 42, titulo: "Con SEB", usaSEB: true,
+      sebQuitPassword: "salida-secreta", sebSettingsPassword: "config-secreta", sebQuitUrl: "https://ejemplo.org/salir",
+      partes: [{ id: 1, examId: 42, orden: 1, tipo: "multiple_choice", preguntas: [] }],
+    };
+    const prisma = {
+      inscription: { findFirst: jest.fn().mockResolvedValue({ examWindow: { examId: 42, activa: true, sinTiempo: true, estado: "programada" } }) },
+      exam: { findUnique: jest.fn().mockResolvedValue(exam) },
+      examHistory: { upsert: jest.fn().mockResolvedValue({}) },
+      examAttempt: { findFirst: jest.fn().mockResolvedValue({ currentPartIndex: 0, partStatus: "en_curso" }) },
+    };
+
+    const result = await getExamById(prisma, 42, 9, "student", 7);
+
+    expect(result.exam).not.toHaveProperty("sebQuitPassword");
+    expect(result.exam).not.toHaveProperty("sebSettingsPassword");
+    expect(JSON.stringify(result.exam)).not.toMatch(/salida-secreta|config-secreta/);
+    expect(result.exam.usaSEB).toBe(true);
+  });
 });

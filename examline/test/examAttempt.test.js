@@ -507,6 +507,19 @@ describe("ExamAttemptRoute", () => {
       expect(res.body).toHaveProperty("puntaje", 10);
     });
 
+    it("los resultados no traen las contraseñas de SEB del examen (#48)", async () => {
+      const intento = createResultAttempt(true);
+      prismaMock.examAttempt.findUnique.mockResolvedValueOnce({
+        ...intento,
+        exam: { ...intento.exam, usaSEB: true, sebQuitPassword: "salida-secreta", sebSettingsPassword: "config-secreta" },
+      });
+
+      const res = await request(app).get("/exam-attempts/1/results");
+
+      expect(res.statusCode).toBe(200);
+      expect(JSON.stringify(res.body)).not.toMatch(/salida-secreta|config-secreta/);
+    });
+
     it("no muestra resultados si el alumno fue dado de baja de la ventana (#62)", async () => {
       prismaMock.examAttempt.findUnique.mockResolvedValueOnce(createResultAttempt(true));
       prismaMock.inscription.findUnique.mockResolvedValueOnce({ cancelledAt: new Date() });

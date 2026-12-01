@@ -412,6 +412,17 @@ export async function getExamsForUser(
   return { exams };
 }
 
+/**
+ * Contraseñas de SEB guardadas en el examen (salida y configuración). Desde
+ * que la configuración de SEB pasó de la ventana al examen, viajaban al alumno
+ * en GET /exams/:id y en /results: con la de salida podía cerrar SEB en medio
+ * del examen (ticket #48, que ya lo cubría en los datos de la ventana).
+ */
+export function ocultarSecretosSEB<T extends Record<string, any>>(exam: T): Omit<T, "sebQuitPassword" | "sebSettingsPassword"> {
+  const { sebQuitPassword, sebSettingsPassword, ...resto } = exam;
+  return resto;
+}
+
 /** Tipos de pregunta cuya respuesta correcta se guarda en `opciones`, no en `correcta`. */
 const TIPOS_RESPUESTA_EN_OPCIONES = ['short_answer', 'numeric'];
 
@@ -582,7 +593,7 @@ export async function getExamById(
     });
     const currentPartIndex = attempt?.currentPartIndex ?? 0;
 
-    const sanitizedExam: any = { ...exam };
+    const sanitizedExam: any = ocultarSecretosSEB(exam);
     sanitizedExam.currentPartIndex = currentPartIndex;
     sanitizedExam.partStatus = attempt?.partStatus ?? 'en_curso';
 

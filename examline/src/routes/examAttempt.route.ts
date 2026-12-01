@@ -16,6 +16,7 @@ import {
   validateActiveAttemptEnrollment,
   finalizarSiVencido,
 } from "../services/examAttempt.service.ts";
+import { ocultarSecretosSEB } from "../services/exam.service.ts";
 
 const ALLOWED_ANSWER_FILE_TYPES: Record<string, string> = {
   "application/pdf": ".pdf",
@@ -565,7 +566,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
             })
           : attempt.testResults,
         exam: {
-          ...attempt.exam,
+          ...ocultarSecretosSEB(attempt.exam),
           partes: attempt.exam.partes.map((parte) => ({
             ...Object.fromEntries(
               Object.entries(parte).filter(([key]) => !["solucionReferencia", "testCases"].includes(key))
