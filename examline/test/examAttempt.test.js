@@ -507,6 +507,24 @@ describe("ExamAttemptRoute", () => {
       expect(res.body).toHaveProperty("puntaje", 10);
     });
 
+    it("cada pregunta dice si el alumno la contestó bien, sin revelar la respuesta correcta", async () => {
+      const intento = createResultAttempt(true);
+      prismaMock.examAttempt.findUnique.mockResolvedValueOnce({
+        ...intento,
+        respuestas: [
+          { preguntaId: 1, valor: 1 },          // multiple choice: correcta (índice 1)
+          { preguntaId: 2, valor: "otra cosa" }, // short answer: incorrecta
+        ],                                       // la numérica (3) quedó sin responder
+      });
+
+      const res = await request(app).get("/exam-attempts/1/results");
+
+      expect(res.statusCode).toBe(200);
+      const preguntas = res.body.exam.partes[0].preguntas;
+      expect(preguntas.map((p) => p.resultadoAlumno)).toEqual(["correcta", "incorrecta", "sin_responder"]);
+      expect(JSON.stringify(res.body)).not.toMatch(/respuesta secreta|"correcta":|"correctas":/);
+    });
+
     it("los resultados no traen las contraseñas de SEB del examen (#48)", async () => {
       const intento = createResultAttempt(true);
       prismaMock.examAttempt.findUnique.mockResolvedValueOnce({
