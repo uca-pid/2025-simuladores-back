@@ -484,7 +484,12 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
   });
 
   // GET /exam-attempts/:attemptId/results - Resultados visibles después de publicar las notas
-  router.get("/:attemptId/results", authenticateToken, requireRole(['student']), requireSEBForAttempt, async (req, res) => {
+  // Sin requireSEBForAttempt: los resultados se consultan después del examen,
+  // cuando el alumno ya salió de Safe Exam Browser. Antes, en exámenes con SEB
+  // no podía ver sus notas publicadas desde un navegador común. Siguen las
+  // demás protecciones: dueño del intento, inscripción vigente, intento
+  // finalizado y notas publicadas por el profesor (#55).
+  router.get("/:attemptId/results", authenticateToken, requireRole(['student']), async (req, res) => {
     const attemptId = parseInt(req.params.attemptId);
     const userId = req.user!.userId;
 
@@ -512,6 +517,12 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       // Solo el propietario del intento puede verlo
       if (attempt.userId !== userId) {
         return res.status(403).json({ error: "No autorizado para ver este intento" });
+      }
+
+      // Alumno dado de baja de la ventana (#62): lo chequeaba requireSEBForAttempt
+      const enrollmentError = await validateActiveAttemptEnrollment(prisma, userId, attempt.examWindowId);
+      if (enrollmentError) {
+        return res.status(enrollmentError.status).json({ error: enrollmentError.error });
       }
 
       // Respaldo del cierre automático: si la ventana venció con el intento en

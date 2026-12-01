@@ -85,6 +85,16 @@ describe('validarDatasetFiles', () => {
   it('rechaza la url del ticket (.env)', () => {
     expect(validarDatasetFiles([{ url: '.env', nombre: 'd.txt' }])).toMatch(/no es un archivo subido/);
   });
+  it('rechaza los nombres reservados para el código del alumno (ticket #67)', () => {
+    for (const nombre of ['code.py', 'code.js', 'code.c', 'CODE.PY', 'code.out', 'code.exe']) {
+      expect(validarDatasetFiles([{ url: URL_OK, nombre }])).toMatch(/reservado/);
+    }
+  });
+  it('acepta nombres parecidos que no chocan con el código', () => {
+    for (const nombre of ['codes.py', 'mi_code.py', 'code.csv', 'code.txt']) {
+      expect(validarDatasetFiles([{ url: URL_OK, nombre }])).toBeNull();
+    }
+  });
 });
 
 describe('loadExamDatasets', () => {

@@ -83,6 +83,18 @@ export function esNombreDeDatasetValido(nombre: unknown): boolean {
 }
 
 /**
+ * Nombres que usa la ejecución para el código del alumno (code.py / code.js /
+ * code.c) y el binario de C. Un dataset con ese nombre chocaba con el código:
+ * CodeExecutionService lo rechaza al ejecutar, así que cada corrida fallaba y
+ * la corrección automática ponía 0 (ticket #67). Se rechaza al guardar.
+ */
+const NOMBRES_RESERVADOS = new Set(["code.py", "code.js", "code.c", "code.out", "code.exe"]);
+
+export function esNombreDeDatasetReservado(nombre: unknown): boolean {
+  return typeof nombre === "string" && NOMBRES_RESERVADOS.has(nombre.trim().toLowerCase());
+}
+
+/**
  * Valida el array datasetFiles que manda el profesor. Devuelve un mensaje de
  * error para responder 400, o null si está todo bien (o si no hay datasets).
  */
@@ -95,6 +107,9 @@ export function validarDatasetFiles(datasetFiles: unknown): string | null {
     const { url, nombre } = archivo as { url?: unknown; nombre?: unknown };
     if (!esNombreDeDatasetValido(nombre)) {
       return "Nombre de dataset inválido: debe ser un nombre de archivo simple (sin carpetas)";
+    }
+    if (esNombreDeDatasetReservado(nombre)) {
+      return `El nombre de dataset "${nombre}" está reservado para el código del alumno. Renombralo (por ejemplo, "datos.csv").`;
     }
     if (!esUrlDeDatasetValida(url)) {
       return `El dataset "${nombre}" no es un archivo subido con Examline. Volvé a subirlo.`;

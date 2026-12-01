@@ -431,14 +431,6 @@ describe("ExamAttemptRoute", () => {
   });
 
   describe("GET /exam-attempts/:attemptId/results", () => {
-    const sebCheckAttempt = {
-      userId: 1,
-      examId: 1,
-      examWindowId: 1,
-      exam: { usaSEB: false },
-      examWindow: { usaSEB: false },
-    };
-
     const createResultAttempt = (notasPublicadas) => ({
       id: 1,
       userId: 1,
@@ -492,7 +484,6 @@ describe("ExamAttemptRoute", () => {
 
     it("does not expose results before the exam window publishes grades", async () => {
       prismaMock.examAttempt.findUnique
-        .mockResolvedValueOnce(sebCheckAttempt)
         .mockResolvedValueOnce(createResultAttempt(false));
 
       const res = await request(app).get("/exam-attempts/1/results");
@@ -502,9 +493,32 @@ describe("ExamAttemptRoute", () => {
       expect(res.body).not.toHaveProperty("puntaje");
     });
 
+    it("en un examen con SEB deja ver las notas publicadas desde un navegador común", async () => {
+      const intento = createResultAttempt(true);
+      prismaMock.examAttempt.findUnique.mockResolvedValueOnce({
+        ...intento,
+        exam: { ...intento.exam, usaSEB: true },
+        examWindow: { ...intento.examWindow, usaSEB: true },
+      });
+
+      const res = await request(app).get("/exam-attempts/1/results");
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toHaveProperty("puntaje", 10);
+    });
+
+    it("no muestra resultados si el alumno fue dado de baja de la ventana (#62)", async () => {
+      prismaMock.examAttempt.findUnique.mockResolvedValueOnce(createResultAttempt(true));
+      prismaMock.inscription.findUnique.mockResolvedValueOnce({ cancelledAt: new Date() });
+
+      const res = await request(app).get("/exam-attempts/1/results");
+
+      expect(res.statusCode).toBe(403);
+      expect(res.body).not.toHaveProperty("puntaje");
+    });
+
     it("returns results after the exam window publishes grades", async () => {
       prismaMock.examAttempt.findUnique
-        .mockResolvedValueOnce(sebCheckAttempt)
         .mockResolvedValueOnce(createResultAttempt(true));
 
       const res = await request(app).get("/exam-attempts/1/results");
@@ -529,7 +543,6 @@ describe("ExamAttemptRoute", () => {
       const attemptWithoutWindow = createResultAttempt(true);
       attemptWithoutWindow.examWindow = null;
       prismaMock.examAttempt.findUnique
-        .mockResolvedValueOnce(sebCheckAttempt)
         .mockResolvedValueOnce(attemptWithoutWindow);
 
       const res = await request(app).get("/exam-attempts/1/results");
