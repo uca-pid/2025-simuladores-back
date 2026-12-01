@@ -10,6 +10,25 @@ import { sendPasswordResetEmail } from "../utils/email.ts";
 const UserRoute = (prisma: PrismaClient) => {
   const router = Router();
 
+  // Get current user info before the parameterized /:id route.
+  router.get('/me', authenticateToken, async (req, res) => {
+    try {
+      const user = await prisma.user.findUnique({
+        where: { id: req.user!.userId },
+        select: { id: true, nombre: true, email: true, rol: true },
+      });
+
+      if (!user) {
+        return res.status(404).json({ error: 'Usuario no encontrado' });
+      }
+
+      res.json(user);
+    } catch (error) {
+      console.error('Error al obtener información del usuario:', error);
+      res.status(500).json({ error: 'Error al obtener información del usuario' });
+    }
+  });
+
   // Obtener un usuario por id (protected)
   router.get('/:id', authenticateToken, async (req, res) => {
     try {
@@ -17,13 +36,28 @@ const UserRoute = (prisma: PrismaClient) => {
       const requestingUserId = req.user!.userId;
       const requestingUserRole = req.user!.rol;
 
-      // Validación de permisos: solo el propietario, profesores o system pueden ver detalles
-      if (requestingUserRole === 'student' && requestingUserId !== targetUserId) {
-        return res.status(403).json({ error: 'No tienes permisos para ver este usuario' });
+      if (!Number.isInteger(targetUserId) || targetUserId < 1) {
+        return res.status(400).json({ error: 'ID de usuario inválido' });
       }
 
-      const user = await prisma.user.findUnique({
-        where: { id: targetUserId },
+      const accessFilter = requestingUserRole === 'system'
+        ? { id: targetUserId }
+        : {
+            id: targetUserId,
+            OR: [
+              { id: requestingUserId },
+              ...(requestingUserRole === 'professor' ? [{
+                inscripciones: {
+                  some: {
+                    cancelledAt: null,
+                    examWindow: { exam: { profesorId: requestingUserId } },
+                  },
+                },
+              }] : []),
+            ],
+          };
+      const user = await prisma.user.findFirst({
+        where: accessFilter,
         select: { id: true, nombre: true, email: true, rol: true },
       });
 
@@ -42,6 +76,11 @@ const UserRoute = (prisma: PrismaClient) => {
     const { nombre, email, password, rol } = req.body;
 
     try {
+      const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+      if (!normalizedEmail) {
+        return res.status(400).json({ error: "Email inválido" });
+      }
+
       // 🔒 Bloquear explícitamente system
       if (rol === "system") {
         return res.status(403).json({
@@ -56,27 +95,36 @@ const UserRoute = (prisma: PrismaClient) => {
         ? rol
         : "student"; // default seguro
 
-      const existingUser = await prisma.user.findUnique({ where: { email } });
+      const doubleHashedPassword = await bcrypt.hash(password, 10);
+      const existingUser = await prisma.user.findFirst({
+        where: { email: { equals: normalizedEmail, mode: "insensitive" } },
+        select: { id: true },
+      });
       if (existingUser) {
-        return res.status(400).json({ error: "El email ya está registrado." });
+        return res.status(202).json({
+          message: "Si el correo estaba disponible, la cuenta se registró. Iniciá sesión para continuar.",
+        });
       }
 
-      // Password sigue como lo tenés hoy (doble hash)
-      const doubleHashedPassword = await bcrypt.hash(password, 10);
-
-      const user = await prisma.user.create({
+      await prisma.user.create({
         data: {
           nombre,
-          email,
+          email: normalizedEmail,
           password: doubleHashedPassword,
           rol: finalRole,
         },
-        select: { id: true, nombre: true, email: true, rol: true },
       });
 
-      res.status(201).json(user);
+      res.status(202).json({
+        message: "Si el correo estaba disponible, la cuenta se registró. Iniciá sesión para continuar.",
+      });
 
     } catch (error) {
+      if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002") {
+        return res.status(202).json({
+          message: "Si el correo estaba disponible, la cuenta se registró. Iniciá sesión para continuar.",
+        });
+      }
       console.error("Error al crear el usuario:", error);
       res.status(500).json({ error: "Error al crear el usuario." });
     }
@@ -88,7 +136,12 @@ router.post('/login', loginRateLimit, async (req, res) => {
   const { email, password } = req.body;
 
   try {
-    const user = await prisma.user.findUnique({ where: { email } });
+    const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+    const user = normalizedEmail
+      ? await prisma.user.findFirst({
+          where: { email: { equals: normalizedEmail, mode: "insensitive" } },
+        })
+      : null;
 
     // Hash dummy para evitar timing attacks si el usuario no existe
     const dummyHash =
@@ -137,7 +190,12 @@ router.post('/login', loginRateLimit, async (req, res) => {
     const { email } = req.body;
 
     try {
-      const user = await prisma.user.findUnique({ where: { email } });
+      const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+      const user = normalizedEmail
+        ? await prisma.user.findFirst({
+            where: { email: { equals: normalizedEmail, mode: "insensitive" } },
+          })
+        : null;
 
       // ❌ NO revelar si el email existe o no
       if (user) {
@@ -211,29 +269,6 @@ router.post('/login', loginRateLimit, async (req, res) => {
     } catch (error) {
       console.error('Error al renovar token:', error);
       res.status(500).json({ error: 'Error al renovar el token' });
-    }
-  });
-
-  // Get current user info (protected route)
-  router.get('/me', authenticateToken, async (req, res) => {
-    try {
-      if (!req.user) {
-        return res.status(401).json({ error: 'Usuario no autenticado' });
-      }
-
-      const user = await prisma.user.findUnique({
-        where: { id: req.user.userId },
-        select: { id: true, nombre: true, email: true, rol: true },
-      });
-
-      if (!user) {
-        return res.status(404).json({ error: 'Usuario no encontrado' });
-      }
-
-      res.json(user);
-    } catch (error) {
-      console.error('Error al obtener información del usuario:', error);
-      res.status(500).json({ error: 'Error al obtener información del usuario' });
     }
   });
 
@@ -312,103 +347,66 @@ router.delete('/:id', authenticateToken, async (req, res) => {
       return res.status(403).json({ error: 'Solo puedes eliminar tu propia cuenta' });
     }
 
-    // Verificar si el usuario existe
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      include: { exams: true }, // Incluye los exámenes que el usuario creó como profesor
-    });
-
-    if (!user) {
-      return res.status(404).json({ error: "Usuario no encontrado." });
-    }
-
-    // Obtener todos los IDs de exámenes que el usuario creó
-    const examIds = user.exams.map(exam => exam.id);
-
-    // Eliminar en cascada todos los datos relacionados con sus exámenes
-    if (examIds.length > 0) {
-      // 1. Eliminar archivos de examen de TODOS los usuarios relacionados con estos exámenes
-      await prisma.examFile.deleteMany({
-        where: { examId: { in: examIds } }
+    const outcome = await prisma.$transaction(async (tx) => {
+      const user = await tx.user.findUnique({
+        where: { id: userId },
+        include: { exams: { select: { id: true } } },
       });
 
-      // 2. Eliminar intentos de examen de TODOS los usuarios
-      await prisma.examAttempt.deleteMany({
-        where: { examId: { in: examIds } }
-      });
+      if (!user) return { status: 404 as const };
 
-      // 3. Eliminar historial de exámenes
-      await prisma.examHistory.deleteMany({
-        where: { examId: { in: examIds } }
-      });
-
-      // 4. Obtener IDs de ventanas de estos exámenes
-      const examWindows = await prisma.examWindow.findMany({
-        where: { examId: { in: examIds } },
-        select: { id: true }
-      });
-      const windowIds = examWindows.map(w => w.id);
-
-      if (windowIds.length > 0) {
-        // 5. Eliminar inscripciones a estas ventanas
-        await prisma.inscription.deleteMany({
-          where: { examWindowId: { in: windowIds } }
+      const examIds = user.exams.map(exam => exam.id);
+      if (user.rol === "professor" && examIds.length > 0) {
+        const submittedAttempts = await tx.examAttempt.count({
+          where: { examId: { in: examIds } },
         });
-
-        // 6. Eliminar las ventanas
-        await prisma.examWindow.deleteMany({
-          where: { id: { in: windowIds } }
-        });
+        if (submittedAttempts > 0) return { status: 409 as const };
       }
 
-      // 7. Eliminar preguntas de los exámenes (Pregunta se relaciona por partId, no examId)
-      await prisma.pregunta.deleteMany({
-        where: { parte: { examId: { in: examIds } } }
-      });
+      if (examIds.length > 0) {
+        await tx.examFile.deleteMany({ where: { examId: { in: examIds } } });
+        await tx.examAttempt.deleteMany({ where: { examId: { in: examIds } } });
+        await tx.examHistory.deleteMany({ where: { examId: { in: examIds } } });
 
-      // 7.5. Eliminar las partes del examen (ExamPart no tiene onDelete: Cascade
-      // desde Exam, así que hay que borrarlas explícitamente antes del examen)
-      await prisma.examPart.deleteMany({
-        where: { examId: { in: examIds } }
-      });
+        const examWindows = await tx.examWindow.findMany({
+          where: { examId: { in: examIds } },
+          select: { id: true },
+        });
+        const windowIds = examWindows.map(window => window.id);
 
-      // 8. Eliminar los exámenes
-      await prisma.exam.deleteMany({
-        where: { id: { in: examIds } }
+        if (windowIds.length > 0) {
+          await tx.inscription.deleteMany({ where: { examWindowId: { in: windowIds } } });
+          await tx.examWindow.deleteMany({ where: { id: { in: windowIds } } });
+        }
+
+        await tx.pregunta.deleteMany({
+          where: { parte: { examId: { in: examIds } } },
+        });
+        await tx.examPart.deleteMany({ where: { examId: { in: examIds } } });
+        await tx.exam.deleteMany({ where: { id: { in: examIds } } });
+      }
+
+      await tx.examFile.deleteMany({ where: { userId } });
+      await tx.examAttempt.deleteMany({ where: { userId } });
+      await tx.examHistory.deleteMany({ where: { userId } });
+      await tx.inscription.deleteMany({ where: { userId } });
+      await tx.questionBank.deleteMany({ where: { profesorId: userId } });
+      await tx.user.delete({ where: { id: userId } });
+
+      return { status: 200 as const, nombre: user.nombre };
+    });
+
+    if (outcome.status === 404) {
+      return res.status(404).json({ error: "Usuario no encontrado." });
+    }
+    if (outcome.status === 409) {
+      return res.status(409).json({
+        error: "No se puede eliminar un profesor con intentos de examen registrados.",
       });
     }
 
-    // Eliminar datos del usuario como estudiante
-    // 9. Eliminar archivos del usuario en otros exámenes
-    await prisma.examFile.deleteMany({
-      where: { userId: userId }
-    });
-
-    // 10. Eliminar intentos del usuario en otros exámenes
-    await prisma.examAttempt.deleteMany({
-      where: { userId: userId }
-    });
-
-    // 11. Eliminar historial del usuario
-    await prisma.examHistory.deleteMany({
-      where: { userId: userId }
-    });
-
-    // 12. Eliminar inscripciones del usuario
-    await prisma.inscription.deleteMany({
-      where: { userId: userId }
-    });
-
-    // 12.5. Eliminar preguntas del banco de preguntas del usuario (si es profesor)
-    await prisma.questionBank.deleteMany({
-      where: { profesorId: userId }
-    });
-
-    // 13. Finalmente, eliminar al usuario
-    await prisma.user.delete({ where: { id: userId } });
-
     res.json({
-      message: `Usuario ${user.nombre} y todos sus datos relacionados han sido eliminados completamente.`,
+      message: `Usuario ${outcome.nombre} y todos sus datos relacionados han sido eliminados completamente.`,
     });
   } catch (error) {
     console.error("Error en el proceso de eliminación:", error);

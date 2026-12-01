@@ -39,15 +39,40 @@ const answerFileUpload = multer({
 const uploadAnswerFileToCloudinary = (buffer: Buffer, publicId: string): Promise<string> => {
   return new Promise((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
-      { resource_type: "raw", folder: "student-answer-files", public_id: publicId },
+      {
+        resource_type: "raw",
+        access_mode: "authenticated",
+        folder: "student-answer-files",
+        public_id: publicId,
+      },
       (err, result) => {
-        if (err || !result) return reject(err);
-        resolve(result.secure_url);
+        if (err) return reject(err);
+        if (!result?.public_id) {
+          return reject(new Error("Cloudinary no devolvió el identificador del archivo"));
+        }
+        resolve(result.public_id);
       }
     );
     stream.end(buffer);
   });
 };
+
+function matchesAnswerFileSignature(buffer: Buffer, mimeType: string): boolean {
+  switch (mimeType) {
+    case "application/pdf":
+      return buffer.subarray(0, 5).toString("ascii") === "%PDF-";
+    case "image/jpeg":
+      return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    case "image/png":
+      return buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    case "image/webp":
+      return buffer.length >= 12 &&
+        buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+        buffer.subarray(8, 12).toString("ascii") === "WEBP";
+    default:
+      return false;
+  }
+}
 
 const ExamAttemptRoute = (prisma: PrismaClient) => {
   const router = Router();
@@ -118,6 +143,9 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         if (!req.file) {
           return res.status(400).json({ error: "Debe adjuntar un archivo" });
         }
+        if (!matchesAnswerFileSignature(req.file.buffer, req.file.mimetype)) {
+          return res.status(400).json({ error: "El contenido del archivo no coincide con su tipo declarado" });
+        }
 
         try {
           const attemptId = Number(req.body?.attemptId);
@@ -131,6 +159,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
               userId: true,
               examId: true,
               examWindowId: true,
+              estado: true,
               exam: { select: { usaSEB: true } },
               examWindow: { select: { usaSEB: true } },
             }
@@ -138,6 +167,9 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
           if (!attempt) return res.status(404).json({ error: "Intento no encontrado" });
           if (attempt.userId !== req.user!.userId) {
             return res.status(403).json({ error: "No autorizado" });
+          }
+          if (attempt.estado !== "en_progreso") {
+            return res.status(409).json({ error: "El intento ya fue finalizado" });
           }
 
           const sebError = attempt.exam.usaSEB || attempt.examWindow?.usaSEB
@@ -147,7 +179,13 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
 
           const ext = ALLOWED_ANSWER_FILE_TYPES[req.file.mimetype];
           const publicId = `${req.user!.userId}-${Date.now()}-${Math.round(Math.random() * 1e9)}${ext}`;
-          const url = await uploadAnswerFileToCloudinary(req.file.buffer, publicId);
+          const storedPublicId = await uploadAnswerFileToCloudinary(req.file.buffer, publicId);
+          const url = cloudinary.url(storedPublicId, {
+            resource_type: "raw",
+            type: "authenticated",
+            sign_url: true,
+            secure: true,
+          });
 
           res.status(201).json({ url });
         } catch (uploadErr) {
