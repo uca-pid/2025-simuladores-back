@@ -69,6 +69,39 @@ describe('POST /users/refresh-token (sin mockear jsonwebtoken)', () => {
     expect(nuevoPayload.rol).toBe(usuarioDeBase.rol);
   });
 
+  it('conserva el vínculo con la sesión SEB (sebExchangeCodeId) al renovar', async () => {
+    const originalToken = generateToken({
+      userId: usuarioDeBase.id,
+      email: usuarioDeBase.email,
+      nombre: usuarioDeBase.nombre,
+      rol: usuarioDeBase.rol,
+      sebExchangeCodeId: 'codigo-seb-123',
+    });
+
+    const res = await request(app)
+      .post('/users/refresh-token')
+      .set('Authorization', `Bearer ${originalToken}`);
+
+    expect(res.statusCode).toBe(200);
+    expect(decodeJwtPayload(res.body.token).sebExchangeCodeId).toBe('codigo-seb-123');
+  });
+
+  it('sin sesión SEB el token nuevo no trae sebExchangeCodeId', async () => {
+    const originalToken = generateToken({
+      userId: usuarioDeBase.id,
+      email: usuarioDeBase.email,
+      nombre: usuarioDeBase.nombre,
+      rol: usuarioDeBase.rol,
+    });
+
+    const res = await request(app)
+      .post('/users/refresh-token')
+      .set('Authorization', `Bearer ${originalToken}`);
+
+    expect(res.statusCode).toBe(200);
+    expect(decodeJwtPayload(res.body.token)).not.toHaveProperty('sebExchangeCodeId');
+  });
+
   it('responde 401 sin token', async () => {
     const res = await request(app).post('/users/refresh-token');
     expect(res.statusCode).toBe(401);

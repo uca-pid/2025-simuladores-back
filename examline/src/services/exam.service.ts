@@ -590,9 +590,12 @@ export async function getExamById(
       const { solucionReferencia, ...parteSinSolucion } = parte;
 
       if (idx !== currentPartIndex) {
-        // Otras partes: no exponer preguntas ni test cases al estudiante
-        const { preguntas, testCases, ...rest } = parteSinSolucion;
-        return { ...rest, preguntas: [], testCases: undefined };
+        // Otras partes: sólo lo necesario para mostrar el avance (cuántas hay y
+        // de qué tipo). Antes se quitaban preguntas y test cases pero seguían
+        // viajando la consigna, el código inicial y las URLs de los datasets,
+        // así que quien rendía la parte 1 ya veía y bajaba lo de la parte 2
+        // (ticket #56).
+        return { id: parte.id, examId: parte.examId, orden: parte.orden, tipo: parte.tipo, preguntas: [], testCases: undefined };
       }
 
       // 🔒 SEGURIDAD: NO enviar respuestas correctas ni datos de test cases de la parte actual,

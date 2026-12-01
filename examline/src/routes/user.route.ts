@@ -298,7 +298,10 @@ router.post('/login', loginRateLimit, async (req, res) => {
         rol: user.rol,
       };
 
-      const newToken = refreshToken(tokenPayload);
+      // Si la sesión venía de un intercambio SEB, el token nuevo conserva ese
+      // vínculo: sin él, al primer refresh el alumno que rinde con SEB recibía
+      // 403 en draft/advance/files (se había perdido al mergear #57 con #49).
+      const newToken = refreshToken({ ...tokenPayload, sebExchangeCodeId: req.user.sebExchangeCodeId });
 
       res.json({
         message: 'Token renovado exitosamente',
