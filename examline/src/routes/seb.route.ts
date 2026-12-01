@@ -50,6 +50,10 @@ const ExamStartRoute = (prisma: PrismaClient) => {
     const windowId = Number(req.params.windowId)
     const userId = req.user!.userId
 
+    if (!Number.isInteger(examId) || examId < 1 || !Number.isInteger(windowId) || windowId < 1) {
+      return res.status(400).json({ error: "IDs de examen y ventana inválidos" })
+    }
+
     // Validar que el examen exista en la base de datos
     const exam = await prisma.exam.findUnique({
       where: { id: examId },
@@ -214,6 +218,9 @@ const ExamStartRoute = (prisma: PrismaClient) => {
   // (aunque no esté guardada) que abre el examen en vista previa dentro de SEB
   router.post("/test-download", authenticateToken, requireRole(['professor']), requireOwnership(prisma, 'exam'), async (req: Request, res: Response) => {
     const examId = Number(req.body.examId)
+    if (!Number.isInteger(examId) || examId < 1) {
+      return res.status(400).json({ error: "ID de examen inválido" })
+    }
     const sebSettings = sebSettingsDesde(req.body)
 
     // SEB puede descartar fragmentos y parámetros de la URL inicial; el token
