@@ -1,6 +1,7 @@
 import 'dotenv/config'; // Load environment variables first
 
 import dns from 'node:dns';
+import { randomUUID } from 'node:crypto';
 
 // Configurar zona horaria del servidor para Argentina
 process.env.TZ = 'America/Argentina/Buenos_Aires';
@@ -65,7 +66,17 @@ async function waitForDatabase(retries = 5, delayMs = 2000) {
 }
 
 // Configuración de CORS
-app.use(cors());
+app.use(cors({ exposedHeaders: ['X-Request-ID'] }));
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const suppliedId = req.get('X-Request-ID');
+  const requestId = suppliedId && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(suppliedId)
+    ? suppliedId
+    : randomUUID();
+  res.locals.requestId = requestId;
+  res.setHeader('X-Request-ID', requestId);
+  next();
+});
 
 // Middleware para parsear JSON
 app.use(express.json());
@@ -79,7 +90,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   if (process.env.NODE_ENV !== 'production' && isExamFlowRequest) {
     const path = req.originalUrl.split('?')[0].replace(/\d+/g, ':id');
     res.on('finish', () => {
-      console.info(`[exam-flow] ${req.method} ${path} -> ${res.statusCode}`);
+      console.info(`[exam-flow] requestId=${res.locals.requestId} ${req.method} ${path} -> ${res.statusCode}`);
     });
   }
 

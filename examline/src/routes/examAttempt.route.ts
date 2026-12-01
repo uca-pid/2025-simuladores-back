@@ -199,34 +199,49 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
   // POST /exam-attempts/start - Iniciar un intento de examen (students only)
   router.post("/start", authenticateToken, requireRole(['student']), async (req, res) => {
     const { examId, examWindowId } = req.body;
+    const parsedExamId = Number(examId);
+    const hasExamWindowId = examWindowId !== undefined && examWindowId !== null && examWindowId !== "";
+    const parsedExamWindowId = hasExamWindowId ? Number(examWindowId) : null;
     const userId = req.user!.userId;
+
+    if (!Number.isInteger(parsedExamId) || parsedExamId < 1) {
+      return res.status(400).json({ error: "ID de examen inválido" });
+    }
+    if (hasExamWindowId && (typeof parsedExamWindowId !== "number" || !Number.isInteger(parsedExamWindowId) || parsedExamWindowId < 1)) {
+      return res.status(400).json({ error: "ID de ventana inválido" });
+    }
 
     try {
       // Verificar que el estudiante esté inscrito y habilitado
-      if (examWindowId) {
-        const validationError = await validateAttemptStart(prisma, userId, examWindowId);
+      if (parsedExamWindowId !== null) {
+        const validationError = await validateAttemptStart(prisma, userId, parsedExamWindowId);
         if (validationError) {
           return res.status(validationError.status).json({ error: validationError.error });
         }
 
         const examWindow = await prisma.examWindow.findUnique({
-          where: { id: Number(examWindowId) },
+          where: { id: parsedExamWindowId },
           include: { exam: { select: { usaSEB: true } } }
         });
-        if (examWindow) {
-          const sebError = examWindow.usaSEB || examWindow.exam.usaSEB
-            ? await validateSEBRequest(prisma, req, Number(examId), Number(examWindowId))
-            : null;
-          if (sebError) {
-            if (process.env.NODE_ENV !== "production") {
-              console.warn(`[SEB attempt start] rejected: ${sebError}; exchange=${Boolean(req.user?.sebExchangeCodeId)}; configKeyHash=${Boolean(req.get("X-SafeExamBrowser-ConfigKeyHash"))}`)
-            }
-            return res.status(403).json({ error: sebError });
+        if (!examWindow) {
+          return res.status(404).json({ error: "Ventana de examen no encontrada" });
+        }
+        if (examWindow.examId !== parsedExamId) {
+          return res.status(403).json({ error: "La ventana no corresponde a este examen" });
+        }
+
+        const sebError = examWindow.usaSEB || examWindow.exam.usaSEB
+          ? await validateSEBRequest(prisma, req, parsedExamId, parsedExamWindowId)
+          : null;
+        if (sebError) {
+          if (process.env.NODE_ENV !== "production") {
+            console.warn(`[SEB attempt start] rejected: ${sebError}; exchange=${Boolean(req.user?.sebExchangeCodeId)}; configKeyHash=${Boolean(req.get("X-SafeExamBrowser-ConfigKeyHash"))}`)
           }
+          return res.status(403).json({ error: sebError });
         }
       } else {
         const exam = await prisma.exam.findUnique({
-          where: { id: Number(examId) },
+          where: { id: parsedExamId },
           select: { usaSEB: true }
         });
         if (exam?.usaSEB) {
@@ -234,7 +249,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         }
       }
 
-      const attempt = await findOrCreateAttempt(prisma, userId, examId, examWindowId);
+      const attempt = await findOrCreateAttempt(prisma, userId, parsedExamId, parsedExamWindowId);
 
       if (!attempt) {
         return res.status(404).json({ error: "Examen no encontrado" });
@@ -511,16 +526,23 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
   // GET /exam-attempts/check/:examId - Verificar si existe intento para un examen
   router.get("/check/:examId", authenticateToken, requireRole(['student']), async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
-    const examId = parseInt(req.params.examId);
+    const examId = Number(req.params.examId);
     const userId = req.user!.userId;
     const { windowId } = req.query;
 
-    if (isNaN(examId)) {
+    if (!Number.isInteger(examId) || examId < 1) {
       return res.status(400).json({ error: "ID de examen inválido" });
+    }
+    if (
+      windowId !== undefined &&
+      windowId !== "" &&
+      (typeof windowId !== "string" || !/^[1-9]\d*$/.test(windowId))
+    ) {
+      return res.status(400).json({ error: "ID de ventana inválido" });
     }
 
     try {
-      const examWindowId = windowId ? parseInt(windowId as string) : null;
+      const examWindowId = windowId ? Number(windowId) : null;
 
       // Solo devuelve metadatos del intento propio; el contenido y las acciones del
       // examen siguen protegidos por la validación SEB de sus endpoints.

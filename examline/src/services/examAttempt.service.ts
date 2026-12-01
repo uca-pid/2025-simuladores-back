@@ -30,7 +30,7 @@ export async function validateAttemptStart(
     }
   });
 
-  if (!inscription) {
+  if (!inscription || inscription.cancelledAt) {
     return { status: 403, error: "No estás inscrito en esta ventana" };
   }
 

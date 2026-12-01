@@ -51,4 +51,13 @@ describe("SEB enforcement for student attempt status", () => {
     expect(prismaMock.exam.findUnique).not.toHaveBeenCalled();
     expect(prismaMock.examWindow.findUnique).not.toHaveBeenCalled();
   });
+
+  it("rejects malformed exam and window IDs without looking up an attempt", async () => {
+    const invalidExam = await request(app).get("/exam-attempts/check/42x?windowId=9");
+    const invalidWindow = await request(app).get("/exam-attempts/check/42?windowId=9x");
+
+    expect(invalidExam.statusCode).toBe(400);
+    expect(invalidWindow.statusCode).toBe(400);
+    expect(prismaMock.examAttempt.findFirst).not.toHaveBeenCalled();
+  });
 });

@@ -64,6 +64,8 @@ describe("ExamAttemptRoute", () => {
         examWindow: { activa: true, estado: "programada", sinTiempo: true },
       });
       prismaMock.examWindow.findUnique.mockResolvedValue({
+        id: 1,
+        examId: 1,
         usaSEB: true,
         exam: { usaSEB: true },
       });
@@ -82,6 +84,8 @@ describe("ExamAttemptRoute", () => {
         examWindow: { activa: true, estado: "programada", sinTiempo: true },
       });
       prismaMock.examWindow.findUnique.mockResolvedValue({
+        id: 1,
+        examId: 1,
         usaSEB: false,
         exam: { usaSEB: false },
       });
@@ -102,6 +106,8 @@ describe("ExamAttemptRoute", () => {
         examWindow: { activa: true, estado: "programada", sinTiempo: true },
       });
       prismaMock.examWindow.findUnique.mockResolvedValue({
+        id: 1,
+        examId: 1,
         usaSEB: false,
         exam: { usaSEB: false },
       });
@@ -139,6 +145,55 @@ describe("ExamAttemptRoute", () => {
 
       expect(res.statusCode).toBe(403);
       expect(res.body).toHaveProperty("error");
+    });
+
+    it("should reject starting an attempt when its window belongs to another exam", async () => {
+      prismaMock.inscription.findUnique.mockResolvedValue({
+        cancelledAt: null,
+        examWindow: { activa: true, estado: "programada", sinTiempo: true },
+      });
+      prismaMock.examWindow.findUnique.mockResolvedValue({
+        id: 2,
+        examId: 99,
+        usaSEB: false,
+        exam: { usaSEB: false },
+      });
+
+      const res = await request(app)
+        .post("/exam-attempts/start")
+        .send({ examId: 1, examWindowId: 2 });
+
+      expect(res.statusCode).toBe(403);
+      expect(res.body.error).toMatch(/no corresponde/);
+      expect(prismaMock.examAttempt.create).not.toHaveBeenCalled();
+    });
+
+    it("should reject malformed exam and window IDs before querying Prisma", async () => {
+      const invalidExam = await request(app)
+        .post("/exam-attempts/start")
+        .send({ examId: "1abc", examWindowId: 1 });
+      const invalidWindow = await request(app)
+        .post("/exam-attempts/start")
+        .send({ examId: 1, examWindowId: "1abc" });
+
+      expect(invalidExam.statusCode).toBe(400);
+      expect(invalidWindow.statusCode).toBe(400);
+      expect(prismaMock.inscription.findUnique).not.toHaveBeenCalled();
+    });
+
+    it("should reject starting an attempt after its inscription is cancelled", async () => {
+      prismaMock.inscription.findUnique.mockResolvedValue({
+        cancelledAt: new Date(),
+        examWindow: { activa: true, estado: "programada", sinTiempo: true },
+      });
+
+      const res = await request(app)
+        .post("/exam-attempts/start")
+        .send({ examId: 1, examWindowId: 1 });
+
+      expect(res.statusCode).toBe(403);
+      expect(res.body.error).toMatch(/No estás inscrito/);
+      expect(prismaMock.examWindow.findUnique).not.toHaveBeenCalled();
     });
   });
 
