@@ -22,6 +22,7 @@ jest.mock("../src/services/examAttempt.service.ts", () => ({
   continueToNextPart: jest.fn(),
   saveDraftAnswers: jest.fn(),
   getAttemptStatus: jest.fn(),
+  validateActiveAttemptEnrollment: jest.fn(),
 }));
 
 const prisma = {

@@ -15,6 +15,7 @@ import {
   continueToNextPart,
   saveDraftAnswers,
   getAttemptStatus,
+  validateActiveAttemptEnrollment,
 } from "../services/examAttempt.service.ts";
 
 const ALLOWED_ANSWER_FILE_TYPES: Record<string, string> = {
@@ -112,7 +113,11 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         }
       });
 
-      if (!attempt || attempt.userId !== req.user?.userId) return next();
+      const userId = req.user?.userId;
+      if (!attempt || !userId || attempt.userId !== userId) return next();
+      const enrollmentError = await validateActiveAttemptEnrollment(prisma, userId, attempt.examWindowId);
+      if (enrollmentError) return res.status(enrollmentError.status).json({ error: enrollmentError.error });
+
       const error = attempt.exam.usaSEB || attempt.examWindow?.usaSEB
         ? await validateSEBRequest(prisma, req, attempt.examId, attempt.examWindowId)
         : null;
@@ -168,6 +173,8 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
           if (attempt.userId !== req.user!.userId) {
             return res.status(403).json({ error: "No autorizado" });
           }
+          const enrollmentError = await validateActiveAttemptEnrollment(prisma, req.user!.userId, attempt.examWindowId);
+          if (enrollmentError) return res.status(enrollmentError.status).json({ error: enrollmentError.error });
           if (attempt.estado !== "en_progreso") {
             return res.status(409).json({ error: "El intento ya fue finalizado" });
           }
@@ -543,6 +550,9 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
 
     try {
       const examWindowId = windowId ? Number(windowId) : null;
+
+      const enrollmentError = await validateActiveAttemptEnrollment(prisma, userId, examWindowId);
+      if (enrollmentError) return res.status(enrollmentError.status).json({ error: enrollmentError.error });
 
       // Solo devuelve metadatos del intento propio; el contenido y las acciones del
       // examen siguen protegidos por la validación SEB de sus endpoints.

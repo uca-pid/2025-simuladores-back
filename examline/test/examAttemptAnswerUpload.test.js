@@ -2,6 +2,7 @@ import request from "supertest";
 import express from "express";
 import { v2 as cloudinary } from "cloudinary";
 import ExamAttemptRoute from "../src/routes/examAttempt.route.ts";
+import * as attemptService from "../src/services/examAttempt.service.ts";
 
 jest.mock("cloudinary", () => ({
   v2: {
@@ -29,6 +30,7 @@ jest.mock("../src/services/examAttempt.service.ts", () => ({
   continueToNextPart: jest.fn(),
   saveDraftAnswers: jest.fn(),
   getAttemptStatus: jest.fn(),
+  validateActiveAttemptEnrollment: jest.fn(),
 }));
 
 const prismaMock = {
@@ -42,6 +44,7 @@ app.use("/exam-attempts", ExamAttemptRoute(prismaMock));
 describe("student answer file uploads", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    attemptService.validateActiveAttemptEnrollment.mockResolvedValue(null);
     prismaMock.examAttempt.findUnique.mockResolvedValue({
       userId: 7,
       examId: 2,
@@ -111,6 +114,24 @@ describe("student answer file uploads", () => {
       });
 
     expect(response.statusCode).toBe(409);
+    expect(cloudinary.uploader.upload_stream).not.toHaveBeenCalled();
+  });
+
+  it("rejects answer uploads after the student's inscription is cancelled", async () => {
+    attemptService.validateActiveAttemptEnrollment.mockResolvedValue({
+      status: 403,
+      error: "No estás inscrito en esta ventana de examen",
+    });
+
+    const response = await request(app)
+      .post("/exam-attempts/upload-answer-file")
+      .field("attemptId", "8")
+      .attach("archivo", Buffer.from("%PDF-1.7\nanswer"), {
+        filename: "respuesta.pdf",
+        contentType: "application/pdf",
+      });
+
+    expect(response.statusCode).toBe(403);
     expect(cloudinary.uploader.upload_stream).not.toHaveBeenCalled();
   });
 });

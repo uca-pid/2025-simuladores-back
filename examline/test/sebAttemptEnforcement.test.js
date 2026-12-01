@@ -11,6 +11,9 @@ jest.mock("../src/middleware/auth.ts", () => ({
 }));
 
 const prismaMock = {
+  inscription: {
+    findUnique: jest.fn(),
+  },
   exam: {
     findUnique: jest.fn(),
   },
@@ -29,6 +32,7 @@ app.use("/exam-attempts", ExamAttemptRoute(prismaMock));
 describe("SEB enforcement for student attempt status", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    prismaMock.inscription.findUnique.mockResolvedValue({ cancelledAt: null });
   });
 
   it("allows a student to check only their own attempt metadata outside SEB", async () => {
@@ -58,6 +62,15 @@ describe("SEB enforcement for student attempt status", () => {
 
     expect(invalidExam.statusCode).toBe(400);
     expect(invalidWindow.statusCode).toBe(400);
+    expect(prismaMock.examAttempt.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("does not report an attempt after its inscription has been cancelled", async () => {
+    prismaMock.inscription.findUnique.mockResolvedValue({ cancelledAt: new Date() });
+
+    const response = await request(app).get("/exam-attempts/check/42?windowId=9");
+
+    expect(response.statusCode).toBe(403);
     expect(prismaMock.examAttempt.findFirst).not.toHaveBeenCalled();
   });
 });

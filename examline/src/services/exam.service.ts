@@ -461,7 +461,7 @@ export async function getExamById(
       }
     });
 
-    if (!inscription) {
+    if (!inscription || inscription.cancelledAt) {
       return {
         error: {
           status: 403,

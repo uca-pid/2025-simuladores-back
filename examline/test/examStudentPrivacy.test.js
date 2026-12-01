@@ -1,6 +1,26 @@
 import { getExamById } from "../src/services/exam.service.ts";
 
 describe("student exam question privacy", () => {
+  it("denies exam content after the student's inscription is cancelled", async () => {
+    const prisma = {
+      inscription: {
+        findFirst: jest.fn().mockResolvedValue({
+          cancelledAt: new Date(),
+          examWindow: { examId: 42, activa: true, sinTiempo: true, estado: "programada" },
+        }),
+      },
+      exam: { findUnique: jest.fn() },
+      examHistory: { upsert: jest.fn() },
+      examAttempt: { findFirst: jest.fn() },
+    };
+
+    const result = await getExamById(prisma, 42, 9, "student", 7);
+
+    expect(result.error).toMatchObject({ status: 403, code: "NOT_ENROLLED" });
+    expect(prisma.exam.findUnique).not.toHaveBeenCalled();
+    expect(prisma.examHistory.upsert).not.toHaveBeenCalled();
+  });
+
   it("does not return accepted short answers or numeric answer values", async () => {
     const exam = {
       id: 42,

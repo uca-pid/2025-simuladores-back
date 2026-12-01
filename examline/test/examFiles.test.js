@@ -64,6 +64,9 @@ describe("ExamFilesRoute", () => {
 
       expect(res.statusCode).toBe(403);
       expect(res.body).toHaveProperty("error");
+      expect(prismaMock.inscription.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ cancelledAt: null }),
+      }));
     });
   });
 

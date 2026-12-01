@@ -12,6 +12,25 @@ export interface StartAttemptValidationError {
   error: string;
 }
 
+export async function validateActiveAttemptEnrollment(
+  prisma: PrismaClient,
+  userId: number,
+  examWindowId: number | null | undefined
+): Promise<PartAdvanceError | null> {
+  if (examWindowId == null) return null;
+
+  const inscription = await prisma.inscription.findUnique({
+    where: { userId_examWindowId: { userId, examWindowId } },
+    select: { cancelledAt: true }
+  });
+
+  if (!inscription || inscription.cancelledAt) {
+    return { status: 403, error: "No estás inscrito en esta ventana de examen" };
+  }
+
+  return null;
+}
+
 /**
  * Verifica que el estudiante esté inscrito y que la ventana esté disponible para iniciar el intento.
  * Devuelve null si todo está en orden, o un error {status, error} listo para responder.
@@ -559,6 +578,9 @@ async function loadAttemptForPartTransition(
     return { error: { status: 403, error: "No autorizado" } as PartAdvanceError };
   }
 
+  const enrollmentError = await validateActiveAttemptEnrollment(prisma, userId, attempt.examWindowId);
+  if (enrollmentError) return { error: enrollmentError };
+
   if (attempt.examWindow) {
     const minutosExtra = attempt.examWindow.sinTiempo ? 0 : await getMinutosExtra(prisma, attempt.examWindow.id, attempt.id);
     if (!isWindowOpenForAttempts(attempt.examWindow, minutosExtra)) {
@@ -807,6 +829,8 @@ export async function saveDraftAnswers(
   if (attempt.userId !== userId) {
     return { error: { status: 403, error: "No autorizado" } as PartAdvanceError };
   }
+  const enrollmentError = await validateActiveAttemptEnrollment(prisma, userId, attempt.examWindowId);
+  if (enrollmentError) return { error: enrollmentError };
   if (attempt.estado !== 'en_progreso' || attempt.partStatus !== 'en_curso') {
     return { error: { status: 400, error: "El intento ya fue finalizado" } as PartAdvanceError };
   }
@@ -845,6 +869,8 @@ export async function getAttemptStatus(
   if (attempt.userId !== userId) {
     return { error: { status: 403, error: "No autorizado" } as PartAdvanceError };
   }
+  const enrollmentError = await validateActiveAttemptEnrollment(prisma, userId, attempt.examWindowId);
+  if (enrollmentError) return { error: enrollmentError };
 
   const nextIndex = attempt.currentPartIndex + 1;
   const hayParteSiguiente = nextIndex < attempt.exam._count.partes;

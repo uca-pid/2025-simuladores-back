@@ -2,6 +2,11 @@
 import request from "supertest";
 import express from "express";
 import ExamAttemptRoute from "../src/routes/examAttempt.route";
+import {
+  advancePart,
+  getAttemptStatus,
+  saveDraftAnswers,
+} from "../src/services/examAttempt.service.ts";
 
 // Mock PrismaClient
 const prismaMock = {
@@ -56,6 +61,7 @@ app.use("/exam-attempts", ExamAttemptRoute(prismaMock));
 describe("ExamAttemptRoute", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    prismaMock.inscription.findUnique.mockResolvedValue({ cancelledAt: null });
   });
 
   describe("POST /exam-attempts/start", () => {
@@ -195,6 +201,62 @@ describe("ExamAttemptRoute", () => {
       expect(res.body.error).toMatch(/No estás inscrito/);
       expect(prismaMock.examWindow.findUnique).not.toHaveBeenCalled();
     });
+
+    it("should reject access to an existing attempt after its inscription is cancelled", async () => {
+      prismaMock.examAttempt.findUnique.mockResolvedValue({
+        userId: 1,
+        examId: 1,
+        examWindowId: 1,
+        exam: { usaSEB: false },
+        examWindow: { usaSEB: false },
+      });
+      prismaMock.inscription.findUnique.mockResolvedValue({ cancelledAt: new Date() });
+
+      const res = await request(app).get("/exam-attempts/1/status");
+
+      expect(res.statusCode).toBe(403);
+      expect(res.body.error).toMatch(/No estás inscrito/);
+      expect(prismaMock.inscription.findUnique).toHaveBeenCalledWith({
+        where: { userId_examWindowId: { userId: 1, examWindowId: 1 } },
+        select: { cancelledAt: true },
+      });
+    });
+
+    it("should reject saving an attempt draft after its inscription is cancelled", async () => {
+      prismaMock.examAttempt.findUnique.mockResolvedValue({
+        userId: 1,
+        examId: 1,
+        examWindowId: 1,
+        exam: { usaSEB: false },
+        examWindow: { usaSEB: false },
+      });
+      prismaMock.inscription.findUnique.mockResolvedValue({ cancelledAt: new Date() });
+
+      const res = await request(app)
+        .put("/exam-attempts/1/draft")
+        .send({ respuestas: { question1: "answer" } });
+
+      expect(res.statusCode).toBe(403);
+      expect(res.body.error).toMatch(/No estás inscrito/);
+      expect(prismaMock.examAttempt.update).not.toHaveBeenCalled();
+    });
+  });
+
+  it("blocks direct attempt progression, status, and draft service calls after cancellation", async () => {
+    prismaMock.examAttempt.findUnique.mockResolvedValue({
+      userId: 1,
+      examWindowId: 1,
+    });
+    prismaMock.inscription.findUnique.mockResolvedValue({ cancelledAt: new Date() });
+
+    const advanceResult = await advancePart(prismaMock, 1, 1, {});
+    const draftResult = await saveDraftAnswers(prismaMock, 1, 1, { question1: "answer" });
+    const statusResult = await getAttemptStatus(prismaMock, 1, 1);
+
+    expect(advanceResult.error).toMatchObject({ status: 403 });
+    expect(draftResult.error).toMatchObject({ status: 403 });
+    expect(statusResult.error).toMatchObject({ status: 403 });
+    expect(prismaMock.examAttempt.update).not.toHaveBeenCalled();
   });
 
   describe("POST /exam-attempts/:attemptId/heartbeat", () => {
