@@ -7,6 +7,7 @@ import { type PrismaClient } from "@prisma/client";
 import { Router } from "express";
 import { authenticateToken, requireRole } from "../middleware/auth.ts";
 import MoodleService from "../services/moodle.service.ts";
+import { decryptMoodleToken, encryptMoodleToken, isEncryptedMoodleToken } from "../utils/moodleToken.ts";
 
 const MoodleRoute = (prisma: PrismaClient) => {
   const router = Router();
@@ -37,9 +38,9 @@ const MoodleRoute = (prisma: PrismaClient) => {
   });
 
   // GET /moodle/courses/:courseId - Obtener información de un curso de Moodle
-  router.get("/courses/:courseId", authenticateToken, requireRole(['professor']), async (req, res) => {
+  router.post("/courses/:courseId", authenticateToken, requireRole(['professor']), async (req, res) => {
     const courseId = parseInt(req.params.courseId);
-    const { moodleUrl, moodleToken } = req.query;
+    const { moodleUrl, moodleToken } = req.body;
 
     if (!moodleUrl || !moodleToken) {
       return res.status(400).json({ error: "URL y token de Moodle son requeridos" });
@@ -47,7 +48,7 @@ const MoodleRoute = (prisma: PrismaClient) => {
 
     try {
       const course = await moodleService.getCourseInfo(
-        { moodleUrl: moodleUrl as string, wsToken: moodleToken as string },
+        { moodleUrl, wsToken: moodleToken },
         courseId
       );
 
@@ -59,9 +60,9 @@ const MoodleRoute = (prisma: PrismaClient) => {
   });
 
   // GET /moodle/courses/:courseId/assignments - Obtener tareas de un curso
-  router.get("/courses/:courseId/assignments", authenticateToken, requireRole(['professor']), async (req, res) => {
+  router.post("/courses/:courseId/assignments", authenticateToken, requireRole(['professor']), async (req, res) => {
     const courseId = parseInt(req.params.courseId);
-    const { moodleUrl, moodleToken, useContents } = req.query;
+    const { moodleUrl, moodleToken, useContents } = req.body;
 
     console.log('📚 Intentando cargar tareas:', { 
       courseId, 
@@ -84,14 +85,14 @@ const MoodleRoute = (prisma: PrismaClient) => {
       if (useContents === 'true') {
         console.log('📖 Usando core_course_get_contents (método alternativo)');
         activities = await moodleService.getCourseContents(
-          { moodleUrl: moodleUrl as string, wsToken: moodleToken as string },
+          { moodleUrl, wsToken: moodleToken },
           courseId
         );
       } else {
         console.log('📋 Usando mod_assign_get_assignments (método por defecto)');
         try {
           activities = await moodleService.getCourseAssignments(
-            { moodleUrl: moodleUrl as string, wsToken: moodleToken as string },
+            { moodleUrl, wsToken: moodleToken },
             courseId
           );
           
@@ -99,14 +100,14 @@ const MoodleRoute = (prisma: PrismaClient) => {
           if (activities.length === 0) {
             console.log('⚠️ No se encontraron assignments, intentando método alternativo...');
             activities = await moodleService.getCourseContents(
-              { moodleUrl: moodleUrl as string, wsToken: moodleToken as string },
+              { moodleUrl, wsToken: moodleToken },
               courseId
             );
           }
         } catch (assignError: any) {
           console.log('⚠️ Error con mod_assign_get_assignments, usando método alternativo');
           activities = await moodleService.getCourseContents(
-            { moodleUrl: moodleUrl as string, wsToken: moodleToken as string },
+            { moodleUrl, wsToken: moodleToken },
             courseId
           );
         }
@@ -122,8 +123,7 @@ const MoodleRoute = (prisma: PrismaClient) => {
         response: error.response
       });
       res.status(500).json({ 
-        error: "Error obteniendo tareas del curso",
-        details: error.message 
+        error: "Error obteniendo tareas del curso"
       });
     }
   });
@@ -152,11 +152,24 @@ const MoodleRoute = (prisma: PrismaClient) => {
         return res.status(403).json({ error: "No autorizado" });
       }
 
-      // Si se está habilitando la sincronización, verificar la conexión
-      if (moodleSyncEnabled && moodleUrl && moodleToken) {
+      const submittedToken = typeof moodleToken === "string" ? moodleToken.trim() : "";
+      const existingToken = decryptMoodleToken(window.moodleToken);
+      const effectiveToken = submittedToken || existingToken;
+      const effectiveUrl = typeof moodleUrl === "string" && moodleUrl.trim()
+        ? moodleUrl.trim()
+        : window.moodleUrl;
+      const syncEnabled = moodleSyncEnabled === undefined
+        ? window.moodleSyncEnabled
+        : Boolean(moodleSyncEnabled);
+
+      if (syncEnabled && (!effectiveUrl || !effectiveToken)) {
+        return res.status(400).json({ error: "URL y token de Moodle son requeridos" });
+      }
+
+      if (syncEnabled) {
         const verification = await moodleService.verifyMoodleConnection({
-          moodleUrl,
-          wsToken: moodleToken
+          moodleUrl: effectiveUrl!,
+          wsToken: effectiveToken!,
         });
 
         if (!verification.success) {
@@ -168,20 +181,26 @@ const MoodleRoute = (prisma: PrismaClient) => {
       }
 
       // Actualizar configuración
+      const storedToken = effectiveToken
+        ? isEncryptedMoodleToken(window.moodleToken) && !submittedToken
+          ? window.moodleToken
+          : encryptMoodleToken(effectiveToken)
+        : null;
       const updatedWindow = await prisma.examWindow.update({
         where: { id: windowId },
         data: {
-          moodleUrl: moodleUrl || null,
-          moodleToken: moodleToken || null,
-          moodleCourseId: moodleCourseId || null,
-          moodleActivityId: moodleActivityId || null,
-          moodleSyncEnabled: moodleSyncEnabled || false
+          moodleUrl: moodleUrl === undefined ? window.moodleUrl : moodleUrl || null,
+          moodleToken: storedToken,
+          moodleCourseId: moodleCourseId === undefined ? window.moodleCourseId : moodleCourseId || null,
+          moodleActivityId: moodleActivityId === undefined ? window.moodleActivityId : moodleActivityId || null,
+          moodleSyncEnabled: syncEnabled,
         }
       });
 
+      const { moodleToken: _moodleToken, ...safeWindow } = updatedWindow;
       res.json({
         message: "Configuración de Moodle actualizada",
-        window: updatedWindow
+        window: { ...safeWindow, moodleTokenConfigured: Boolean(updatedWindow.moodleToken) }
       });
     } catch (error: any) {
       console.error('Error updating Moodle config:', error);
@@ -244,6 +263,18 @@ const MoodleRoute = (prisma: PrismaClient) => {
           error: "La sincronización con Moodle no está configurada para esta ventana" 
         });
       }
+      const moodleToken = decryptMoodleToken(windowWithAttempts.moodleToken);
+      if (!moodleToken) {
+        return res.status(400).json({
+          error: "La sincronización con Moodle no está configurada para esta ventana",
+        });
+      }
+      if (!isEncryptedMoodleToken(windowWithAttempts.moodleToken)) {
+        await prisma.examWindow.update({
+          where: { id: windowId },
+          data: { moodleToken: encryptMoodleToken(moodleToken) },
+        });
+      }
 
       // Preparar calificaciones SOLO del examen correcto
       // Usar calificacionManual si existe, sino puntaje automático
@@ -269,7 +300,7 @@ const MoodleRoute = (prisma: PrismaClient) => {
       const results = await moodleService.sendBulkGrades(
         {
           moodleUrl: windowWithAttempts.moodleUrl!,
-          wsToken: windowWithAttempts.moodleToken!
+          wsToken: moodleToken
         },
         windowWithAttempts.moodleActivityId!,
         grades
@@ -296,8 +327,7 @@ const MoodleRoute = (prisma: PrismaClient) => {
     } catch (error: any) {
       console.error('Error syncing grades with Moodle:', error);
       res.status(500).json({ 
-        error: "Error sincronizando calificaciones con Moodle",
-        details: error.message
+        error: "Error sincronizando calificaciones con Moodle"
       });
     }
   });

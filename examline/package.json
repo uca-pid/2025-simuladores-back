@@ -7,6 +7,7 @@
     "dev": "tsx src/index.ts",
     "start": "tsx src/index.ts",
     "test": "jest",
+    "migrate:moodle-tokens": "tsx scripts/migrateMoodleTokens.ts",
     "promote-professor": "tsx scripts/promoteProfessor.ts"
   },
   "keywords": [],
@@ -25,9 +26,11 @@
     "dotenv": "^17.2.2",
     "express": "^5.1.0",
     "express-rate-limit": "^8.7.0",
+    "helmet": "^8.3.0",
     "jsonwebtoken": "^9.0.2",
     "multer": "^2.4.0",
     "pg": "^8.23.1",
+    "plist": "^3.1.0",
     "resend": "^6.32.1"
   },
   "devDependencies": {
@@ -36,6 +39,7 @@
     "@types/cors": "^2.8.19",
     "@types/crypto-js": "^4.2.2",
     "@types/express": "^5.0.3",
+    "@types/plist": "^3.0.5",
     "babel-jest": "^30.1.2",
     "jest": "^30.1.3",
     "nodemon": "^3.1.10",

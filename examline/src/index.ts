@@ -1,6 +1,7 @@
 import 'dotenv/config'; // Load environment variables first
 
 import dns from 'node:dns';
+import { randomUUID } from 'node:crypto';
 
 // Configurar zona horaria del servidor para Argentina
 process.env.TZ = 'America/Argentina/Buenos_Aires';
@@ -9,10 +10,12 @@ import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import pg from 'pg';
 import express, { NextFunction, Request, Response } from 'express';
-import cors from 'cors'; // Importar CORS
+import cors from 'cors';
+import helmet from 'helmet';
 import { createServer } from 'http';
 import addRoutes from './routes'; // Asegúrate de que esta ruta sea correcta
 import { verificarEjecucionCodigo } from './services/codeExecution.service.ts';
+import { createCorsOptions, errorHandler } from './middleware/httpSecurity.ts';
 import { verificarSecretoMezcla } from './utils/seededShuffle.ts';
 
 dns.setDefaultResultOrder('ipv4first');
@@ -74,11 +77,36 @@ async function waitForDatabase(retries = 5, delayMs = 2000) {
   console.error('❌ No se pudo conectar a la base de datos tras varios intentos');
 }
 
-// Configuración de CORS
-app.use(cors());
+app.use(helmet());
+app.use(cors(createCorsOptions()));
 
-// Middleware para parsear JSON
-app.use(express.json());
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const suppliedId = req.get('X-Request-ID');
+  const requestId = suppliedId && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(suppliedId)
+    ? suppliedId
+    : randomUUID();
+  res.locals.requestId = requestId;
+  res.setHeader('X-Request-ID', requestId);
+  next();
+});
+
+app.use(express.json({ limit: '100kb' }));
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const isExamFlowRequest =
+    req.path.startsWith('/exam-start') ||
+    req.path.startsWith('/exam-attempts') ||
+    req.path.startsWith('/exams/');
+
+  if (process.env.NODE_ENV !== 'production' && isExamFlowRequest) {
+    const path = req.originalUrl.split('?')[0].replace(/\d+/g, ':id');
+    res.on('finish', () => {
+      console.info(`[exam-flow] requestId=${res.locals.requestId} ${req.method} ${path} -> ${res.statusCode}`);
+    });
+  }
+
+  next();
+});
 
 // Ruta de ejemplo
 app.get('/', (req: Request, res: Response) => {
@@ -89,11 +117,6 @@ app.get('/', (req: Request, res: Response) => {
 function logErrors(err: Error, req: Request, res: Response, next: NextFunction) {
   console.error(err.stack);
   next(err);
-}
-
-// Manejo de errores
-function errorHandler(err: Error, req: Request, res: Response, next: NextFunction) {
-  res.status(500).send({ errors: [{ message: "Something went wrong" }] });
 }
 
 // Iniciar el servidor una vez confirmada la conexión a la base de datos,

@@ -59,6 +59,8 @@ const intento = (overrides = {}) => ({
 
 const prismaMock = {
   exam: { findUnique: jest.fn() },
+  // validateSEBExamRequest: examen y ventanas sin SEB
+  examWindow: { findFirst: jest.fn().mockResolvedValue(null), findUnique: jest.fn().mockResolvedValue(null) },
   examPart: { findMany: jest.fn() },
   examAttempt: { findFirst: jest.fn() },
   inscription: { findFirst: jest.fn() },

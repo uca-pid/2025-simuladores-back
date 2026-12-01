@@ -12,6 +12,7 @@ const prismaMock = {
     delete: jest.fn(), count: jest.fn(), deleteMany: jest.fn(), createMany: jest.fn(),
   },
   exam: { findUnique: jest.fn() },
+  examWindow: { findFirst: jest.fn() },
   examAttempt: { findFirst: jest.fn() },
   examTimeExtension: { findMany: jest.fn() },
   $transaction: jest.fn(),
@@ -49,10 +50,26 @@ app.use("/exam-files", ExamFilesRoute(prismaMock));
 describe("ExamFilesRoute", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    prismaMock.exam.findUnique.mockResolvedValue({ usaSEB: false });
+    prismaMock.examWindow.findFirst.mockResolvedValue(null);
     prismaMock.examAttempt.findFirst.mockResolvedValue(intentoEnCurso());
   });
 
   describe("GET /:examId/files", () => {
+    it("should reject SEB exam files without a valid SEB session", async () => {
+      prismaMock.exam.findUnique.mockResolvedValue({ usaSEB: true });
+      prismaMock.examWindow.findFirst.mockResolvedValue({
+        id: 2,
+        examId: 1,
+        usaSEB: true,
+      });
+
+      const res = await request(app).get("/exam-files/1/files");
+
+      expect(res.statusCode).toBe(403);
+      expect(prismaMock.inscription.findFirst).not.toHaveBeenCalled();
+    });
+
     it("should return files for a student", async () => {
       prismaMock.inscription.findFirst.mockResolvedValue({ id: 1, examWindow: { activa: true } });
       prismaMock.examFile.findMany.mockResolvedValue([{ id: 1, filename: "main.py", version: "manual" }]);
@@ -71,6 +88,9 @@ describe("ExamFilesRoute", () => {
 
       expect(res.statusCode).toBe(403);
       expect(res.body).toHaveProperty("error");
+      expect(prismaMock.inscription.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: expect.objectContaining({ cancelledAt: null }),
+      }));
     });
   });
 

@@ -3,6 +3,7 @@ import { PrismaClient } from '@prisma/client';
 import { authenticateToken, requireRole } from '../middleware/auth';
 import CodeExecutionService, { requiereEjecucionDisponible } from '../services/codeExecution.service.ts';
 import { loadExamDatasets } from '../services/exam.service.ts';
+import { validateSEBExamRequest } from '../services/sebRequest.service.ts';
 import { parteDeProgramacionEnCurso } from '../services/attemptAccess.service.ts';
 
 const CodeExecutionRoute = (prisma: PrismaClient) => {
@@ -49,6 +50,11 @@ const CodeExecutionRoute = (prisma: PrismaClient) => {
         const exam = await prisma.exam.findUnique({ where: { id: examIdNum } });
         if (!exam) {
           return res.status(404).json({ error: 'Examen no encontrado' });
+        }
+
+        const sebError = await validateSEBExamRequest(prisma, req, exam.id);
+        if (sebError) {
+          return res.status(403).json({ error: sebError });
         }
 
         if (userRole === 'student') {

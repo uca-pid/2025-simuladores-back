@@ -1,6 +1,6 @@
 module.exports = {
   testEnvironment: 'node',
-  setupFiles: ['<rootDir>/test/setupEnv.cjs'],
+  setupFiles: ['<rootDir>/test/setupEnv.cjs', '<rootDir>/test/setupEnv.js'],
   setupFilesAfterEnv: [],
   testMatch: ['**/test/**/*.test.js'],
   transform: {

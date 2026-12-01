@@ -1,8 +1,9 @@
 import { type PrismaClient } from "@prisma/client";
-import { Router } from "express";
+import { Router, type Request, type Response, type NextFunction } from "express";
 import multer from "multer";
 import { v2 as cloudinary } from "cloudinary";
 import { authenticateToken, requireRole } from "../middleware/auth.ts";
+import { validateSEBRequest } from "../services/sebRequest.service.ts";
 import {
   validateAttemptStart,
   findOrCreateAttempt,
@@ -12,6 +13,7 @@ import {
   continueToNextPart,
   saveDraftAnswers,
   getAttemptStatus,
+  validateActiveAttemptEnrollment,
   finalizarSiVencido,
 } from "../services/examAttempt.service.ts";
 
@@ -37,18 +39,95 @@ const answerFileUpload = multer({
 const uploadAnswerFileToCloudinary = (buffer: Buffer, publicId: string): Promise<string> => {
   return new Promise((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
-      { resource_type: "raw", folder: "student-answer-files", public_id: publicId },
+      {
+        resource_type: "raw",
+        access_mode: "authenticated",
+        folder: "student-answer-files",
+        public_id: publicId,
+      },
       (err, result) => {
-        if (err || !result) return reject(err);
-        resolve(result.secure_url);
+        if (err) return reject(err);
+        if (!result?.public_id) {
+          return reject(new Error("Cloudinary no devolvió el identificador del archivo"));
+        }
+        resolve(result.public_id);
       }
     );
     stream.end(buffer);
   });
 };
 
+function matchesAnswerFileSignature(buffer: Buffer, mimeType: string): boolean {
+  switch (mimeType) {
+    case "application/pdf":
+      return buffer.subarray(0, 5).toString("ascii") === "%PDF-";
+    case "image/jpeg":
+      return buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+    case "image/png":
+      return buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    case "image/webp":
+      return buffer.length >= 12 &&
+        buffer.subarray(0, 4).toString("ascii") === "RIFF" &&
+        buffer.subarray(8, 12).toString("ascii") === "WEBP";
+    default:
+      return false;
+  }
+}
+
 const ExamAttemptRoute = (prisma: PrismaClient) => {
   const router = Router();
+  const redactStudentResultFields = <T extends {
+    puntaje?: unknown;
+    testResults?: unknown;
+    calificacionManual?: unknown;
+    comentariosCorreccion?: unknown;
+    corregidoPor?: unknown;
+    corregidoAt?: unknown;
+  }>(attempt: T) => {
+    const {
+      puntaje: _puntaje,
+      testResults: _testResults,
+      calificacionManual: _calificacionManual,
+      comentariosCorreccion: _comentariosCorreccion,
+      corregidoPor: _corregidoPor,
+      corregidoAt: _corregidoAt,
+      ...studentAttempt
+    } = attempt;
+    return studentAttempt;
+  };
+
+  const requireSEBForAttempt = async (req: Request, res: Response, next: NextFunction) => {
+    const attemptId = Number(req.params.attemptId);
+    if (!Number.isInteger(attemptId) || attemptId < 1) return next();
+
+    try {
+      const attempt = await prisma.examAttempt.findUnique({
+        where: { id: attemptId },
+        select: {
+          userId: true,
+          examId: true,
+          examWindowId: true,
+          exam: { select: { usaSEB: true } },
+          examWindow: { select: { usaSEB: true } },
+        }
+      });
+
+      const userId = req.user?.userId;
+      if (!attempt || !userId || attempt.userId !== userId) return next();
+      const enrollmentError = await validateActiveAttemptEnrollment(prisma, userId, attempt.examWindowId);
+      if (enrollmentError) return res.status(enrollmentError.status).json({ error: enrollmentError.error });
+
+      const error = attempt.exam.usaSEB || attempt.examWindow?.usaSEB
+        ? await validateSEBRequest(prisma, req, attempt.examId, attempt.examWindowId)
+        : null;
+      if (error) return res.status(403).json({ error });
+
+      next();
+    } catch (error) {
+      console.error("Error validando la sesión de Safe Exam Browser:", error);
+      res.status(500).json({ error: "Error validando Safe Exam Browser" });
+    }
+  };
 
   // POST /exam-attempts/upload-answer-file (protected - students only)
   // Sube el archivo que un alumno adjunta como respuesta a una pregunta tipo "file_upload"
@@ -68,11 +147,51 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         if (!req.file) {
           return res.status(400).json({ error: "Debe adjuntar un archivo" });
         }
+        if (!matchesAnswerFileSignature(req.file.buffer, req.file.mimetype)) {
+          return res.status(400).json({ error: "El contenido del archivo no coincide con su tipo declarado" });
+        }
 
         try {
+          const attemptId = Number(req.body?.attemptId);
+          if (!Number.isInteger(attemptId) || attemptId < 1) {
+            return res.status(400).json({ error: "ID de intento inválido" });
+          }
+
+          const attempt = await prisma.examAttempt.findUnique({
+            where: { id: attemptId },
+            select: {
+              userId: true,
+              examId: true,
+              examWindowId: true,
+              estado: true,
+              exam: { select: { usaSEB: true } },
+              examWindow: { select: { usaSEB: true } },
+            }
+          });
+          if (!attempt) return res.status(404).json({ error: "Intento no encontrado" });
+          if (attempt.userId !== req.user!.userId) {
+            return res.status(403).json({ error: "No autorizado" });
+          }
+          const enrollmentError = await validateActiveAttemptEnrollment(prisma, req.user!.userId, attempt.examWindowId);
+          if (enrollmentError) return res.status(enrollmentError.status).json({ error: enrollmentError.error });
+          if (attempt.estado !== "en_progreso") {
+            return res.status(409).json({ error: "El intento ya fue finalizado" });
+          }
+
+          const sebError = attempt.exam.usaSEB || attempt.examWindow?.usaSEB
+            ? await validateSEBRequest(prisma, req, attempt.examId, attempt.examWindowId)
+            : null;
+          if (sebError) return res.status(403).json({ error: sebError });
+
           const ext = ALLOWED_ANSWER_FILE_TYPES[req.file.mimetype];
           const publicId = `${req.user!.userId}-${Date.now()}-${Math.round(Math.random() * 1e9)}${ext}`;
-          const url = await uploadAnswerFileToCloudinary(req.file.buffer, publicId);
+          const storedPublicId = await uploadAnswerFileToCloudinary(req.file.buffer, publicId);
+          const url = cloudinary.url(storedPublicId, {
+            resource_type: "raw",
+            type: "authenticated",
+            sign_url: true,
+            secure: true,
+          });
 
           res.status(201).json({ url });
         } catch (uploadErr) {
@@ -85,33 +204,51 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
 
   // POST /exam-attempts/start - Iniciar un intento de examen (students only)
   router.post("/start", authenticateToken, requireRole(['student']), async (req, res) => {
-    const examId = Number(req.body.examId);
-    const examWindowId = Number(req.body.examWindowId);
+    const parsedExamId = Number(req.body.examId);
+    const parsedExamWindowId = Number(req.body.examWindowId);
     const userId = req.user!.userId;
 
     // Un intento siempre se rinde dentro de una ventana: sin ella no hay forma de
     // validar inscripción, horario ni estado, y el alumno podría abrir cualquier examen.
-    if (!Number.isInteger(examId) || examId <= 0) {
+    if (!Number.isInteger(parsedExamId) || parsedExamId <= 0) {
       return res.status(400).json({ error: "ID de examen inválido" });
     }
-    if (!Number.isInteger(examWindowId) || examWindowId <= 0) {
+    if (!Number.isInteger(parsedExamWindowId) || parsedExamWindowId <= 0) {
       return res.status(400).json({ error: "Se requiere la ventana de examen para iniciar el intento" });
     }
 
     try {
       // Verificar que el estudiante esté inscrito y habilitado en una ventana de ese examen
-      const validationError = await validateAttemptStart(prisma, userId, examWindowId, examId);
+      const validationError = await validateAttemptStart(prisma, userId, parsedExamWindowId, parsedExamId);
       if (validationError) {
         return res.status(validationError.status).json({ error: validationError.error });
       }
 
-      const attempt = await findOrCreateAttempt(prisma, userId, examId, examWindowId);
+      const examWindow = await prisma.examWindow.findUnique({
+        where: { id: parsedExamWindowId },
+        include: { exam: { select: { usaSEB: true } } }
+      });
+      if (!examWindow) {
+        return res.status(404).json({ error: "Ventana de examen no encontrada" });
+      }
+
+      const sebError = examWindow.usaSEB || examWindow.exam.usaSEB
+        ? await validateSEBRequest(prisma, req, parsedExamId, parsedExamWindowId)
+        : null;
+      if (sebError) {
+        if (process.env.NODE_ENV !== "production") {
+          console.warn(`[SEB attempt start] rejected: ${sebError}; exchange=${Boolean(req.user?.sebExchangeCodeId)}; configKeyHash=${Boolean(req.get("X-SafeExamBrowser-ConfigKeyHash"))}`)
+        }
+        return res.status(403).json({ error: sebError });
+      }
+
+      const attempt = await findOrCreateAttempt(prisma, userId, parsedExamId, parsedExamWindowId);
 
       if (!attempt) {
         return res.status(404).json({ error: "Examen no encontrado" });
       }
 
-      res.json(attempt);
+      res.json(redactStudentResultFields(attempt));
     } catch (error) {
       console.error('Error starting exam attempt:', error);
       res.status(500).json({ error: "Error iniciando intento de examen" });
@@ -122,7 +259,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
   // (o finaliza el intento si era la última parte). El body lleva las respuestas
   // (multiple choice) de la parte en curso; para programación se usa el archivo
   // guardado vía /exam-files.
-  router.post("/:attemptId/advance-part", authenticateToken, requireRole(['student']), async (req, res) => {
+  router.post("/:attemptId/advance-part", authenticateToken, requireRole(['student']), requireSEBForAttempt, async (req, res) => {
     const attemptId = parseInt(req.params.attemptId);
     const userId = req.user!.userId;
 
@@ -137,7 +274,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         return res.status(result.error.status).json({ error: result.error.error });
       }
 
-      res.json(result.attempt);
+      res.json(redactStudentResultFields(result.attempt));
     } catch (error) {
       console.error('Error advancing exam part:', error);
       res.status(500).json({ error: "Error avanzando de parte" });
@@ -146,7 +283,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
 
   // POST /exam-attempts/:attemptId/continue-part - Confirma el paso a la
   // siguiente parte tras el estado "esperando_continuar" dejado por advance-part.
-  router.post("/:attemptId/continue-part", authenticateToken, requireRole(['student']), async (req, res) => {
+  router.post("/:attemptId/continue-part", authenticateToken, requireRole(['student']), requireSEBForAttempt, async (req, res) => {
     const attemptId = parseInt(req.params.attemptId);
     const userId = req.user!.userId;
 
@@ -161,7 +298,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         return res.status(result.error.status).json({ error: result.error.error });
       }
 
-      res.json(result.attempt);
+      res.json(redactStudentResultFields(result.attempt));
     } catch (error) {
       console.error('Error continuing to next exam part:', error);
       res.status(500).json({ error: "Error continuando a la siguiente parte" });
@@ -169,7 +306,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
   });
 
   // PUT /exam-attempts/:attemptId/draft - Autoguarda las respuestas de la parte en curso
-  router.put("/:attemptId/draft", authenticateToken, requireRole(['student']), async (req, res) => {
+  router.put("/:attemptId/draft", authenticateToken, requireRole(['student']), requireSEBForAttempt, async (req, res) => {
     const attemptId = parseInt(req.params.attemptId);
     const userId = req.user!.userId;
 
@@ -193,7 +330,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
 
   // GET /exam-attempts/:attemptId/status - Estado del intento para consultas periódicas
   // del alumno (cierre del examen por el profesor, habilitación de la siguiente parte)
-  router.get("/:attemptId/status", authenticateToken, requireRole(['student']), async (req, res) => {
+  router.get("/:attemptId/status", authenticateToken, requireRole(['student']), requireSEBForAttempt, async (req, res) => {
     const attemptId = parseInt(req.params.attemptId);
     const userId = req.user!.userId;
 
@@ -215,20 +352,70 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
     }
   });
 
-  // GET /exam-attempts/check/:examId - Verificar si existe intento para un examen
-  router.get("/check/:examId", authenticateToken, requireRole(['student']), async (req, res) => {
-    const examId = parseInt(req.params.examId);
+  // POST /exam-attempts/:attemptId/heartbeat - Marca actividad del alumno que
+  // mantiene el examen abierto para distinguir intentos en curso de alumnos online.
+  router.post("/:attemptId/heartbeat", authenticateToken, requireRole(['student']), requireSEBForAttempt, async (req, res) => {
+    const attemptId = Number(req.params.attemptId);
     const userId = req.user!.userId;
-    const { windowId } = req.query;
 
-    if (isNaN(examId)) {
-      return res.status(400).json({ error: "ID de examen inválido" });
+    if (!Number.isInteger(attemptId) || attemptId < 1) {
+      return res.status(400).json({ error: "ID de intento inválido" });
     }
 
     try {
-      const examWindowId = windowId ? parseInt(windowId as string) : null;
+      const attempt = await prisma.examAttempt.findUnique({
+        where: { id: attemptId },
+        select: { id: true, userId: true, estado: true }
+      });
 
-      // Construir where clause manejando null correctamente
+      if (!attempt) {
+        return res.status(404).json({ error: "Intento no encontrado" });
+      }
+      if (attempt.userId !== userId) {
+        return res.status(403).json({ error: "No autorizado" });
+      }
+      if (attempt.estado !== "en_progreso") {
+        return res.status(409).json({ error: "El intento ya fue finalizado" });
+      }
+
+      await prisma.examAttempt.update({
+        where: { id: attemptId },
+        data: { lastActivityAt: new Date() }
+      });
+
+      res.json({ ok: true });
+    } catch (error) {
+      console.error('Error registrando actividad del intento:', error);
+      res.status(500).json({ error: "Error registrando actividad del intento" });
+    }
+  });
+
+  // GET /exam-attempts/check/:examId - Verificar si existe intento para un examen
+  router.get("/check/:examId", authenticateToken, requireRole(['student']), async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    const examId = Number(req.params.examId);
+    const userId = req.user!.userId;
+    const { windowId } = req.query;
+
+    if (!Number.isInteger(examId) || examId < 1) {
+      return res.status(400).json({ error: "ID de examen inválido" });
+    }
+    if (
+      windowId !== undefined &&
+      windowId !== "" &&
+      (typeof windowId !== "string" || !/^[1-9]\d*$/.test(windowId))
+    ) {
+      return res.status(400).json({ error: "ID de ventana inválido" });
+    }
+
+    try {
+      const examWindowId = windowId ? Number(windowId) : null;
+
+      const enrollmentError = await validateActiveAttemptEnrollment(prisma, userId, examWindowId);
+      if (enrollmentError) return res.status(enrollmentError.status).json({ error: enrollmentError.error });
+
+      // Solo devuelve metadatos del intento propio; el contenido y las acciones del
+      // examen siguen protegidos por la validación SEB de sus endpoints.
       const whereClause: any = {
         userId,
         examId
@@ -242,9 +429,13 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       }
 
       const attempt = await prisma.examAttempt.findFirst({
-        where: whereClause
+        where: whereClause,
+        select: { id: true, estado: true }
       });
 
+      if (process.env.NODE_ENV !== "production") {
+        console.info(`[exam-attempt check] hasAttempt=${Boolean(attempt)} state=${attempt?.estado ?? "none"}`);
+      }
       res.json({ hasAttempt: !!attempt, attempt });
     } catch (error) {
       console.error('Error checking exam attempt:', error);
@@ -262,7 +453,10 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
           userId,
           estado: "finalizado" // Solo intentos finalizados para estadísticas
         },
-        include: {
+        select: {
+          id: true,
+          estado: true,
+          startedAt: true,
           exam: {
             select: {
               id: true,
@@ -289,8 +483,8 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
     }
   });
 
-  // GET /exam-attempts/:attemptId/results - Ver resultados con respuestas correctas (solo intentos finalizados)
-  router.get("/:attemptId/results", authenticateToken, requireRole(['student']), async (req, res) => {
+  // GET /exam-attempts/:attemptId/results - Resultados visibles después de publicar las notas
+  router.get("/:attemptId/results", authenticateToken, requireRole(['student']), requireSEBForAttempt, async (req, res) => {
     const attemptId = parseInt(req.params.attemptId);
     const userId = req.user!.userId;
 
@@ -305,7 +499,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
           exam: {
             include: { partes: { include: { preguntas: true }, orderBy: { orden: 'asc' } } }
           },
-          examWindow: true,
+          examWindow: { select: { id: true, nombre: true, fechaInicio: true, notasPublicadas: true } },
           respuestas: true // Incluir respuestas del nuevo modelo
         }
       });
@@ -331,6 +525,10 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         return res.status(403).json({ error: "El intento debe estar finalizado para ver resultados" });
       }
 
+      if (!attempt.examWindow || attempt.examWindow.notasPublicadas !== true) {
+        return res.status(403).json({ error: "Los resultados todavía no fueron publicados" });
+      }
+
       // Convertir respuestas a formato legacy { preguntaId: valor }
       const respuestasLegacy: any = {};
       attempt.respuestas.forEach((resp) => {
@@ -346,6 +544,32 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       // Agregar archivos al resultado
       const result = {
         ...attempt,
+        testResults: Array.isArray(attempt.testResults)
+          ? attempt.testResults.map((testResult) => {
+              if (!testResult || typeof testResult !== "object" || Array.isArray(testResult)) {
+                return testResult;
+              }
+              const { expected: _expected, ...studentTestResult } = testResult;
+              return studentTestResult;
+            })
+          : attempt.testResults,
+        exam: {
+          ...attempt.exam,
+          partes: attempt.exam.partes.map((parte) => ({
+            ...Object.fromEntries(
+              Object.entries(parte).filter(([key]) => !["solucionReferencia", "testCases"].includes(key))
+            ),
+            preguntas: parte.preguntas.map((pregunta) => {
+              const preguntaSinClaves = Object.fromEntries(
+                Object.entries(pregunta).filter(([key]) => !["correcta", "correctas"].includes(key))
+              );
+              if (["short_answer", "numeric"].includes(pregunta.tipo)) {
+                delete preguntaSinClaves.opciones;
+              }
+              return preguntaSinClaves;
+            })
+          }))
+        },
         respuestas: respuestasLegacy, // Usar formato legacy para compatibilidad con frontend
         examFiles: examFiles
       };
@@ -464,6 +688,23 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         return res.status(403).json({ error: "No autorizado para ver este intento" });
       }
 
+      const extensionesTiempo = attempt.examWindowId
+        ? await prisma.examTimeExtension.findMany({
+          where: {
+            examWindowId: attempt.examWindowId,
+            OR: [{ attemptId: null }, { attemptId: attempt.id }]
+          },
+          select: {
+            id: true,
+            attemptId: true,
+            minutos: true,
+            motivo: true,
+            createdAt: true
+          },
+          orderBy: { createdAt: 'asc' }
+        })
+        : [];
+
       // Si alguna parte es de programación, incluir archivos guardados (ambas versiones)
       let manualFiles: any[] = [];
       let submissionFiles: any[] = [];
@@ -478,7 +719,8 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       const result = {
         ...attempt,
         manualFiles,
-        submissionFiles
+        submissionFiles,
+        extensionesTiempo
       };
 
       res.json(result);
@@ -501,6 +743,14 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
     if (calificacionManual === undefined || calificacionManual === null) {
       return res.status(400).json({ error: "Calificación manual requerida" });
     }
+    const grade = typeof calificacionManual === "number"
+      ? calificacionManual
+      : typeof calificacionManual === "string" && /^(?:\d+(?:\.\d+)?|\.\d+)$/.test(calificacionManual.trim())
+        ? Number(calificacionManual)
+        : NaN;
+    if (!Number.isFinite(grade) || grade < 0 || grade > 100) {
+      return res.status(400).json({ error: "La calificación debe ser un número entre 0 y 100" });
+    }
 
     try {
       // Verificar que el intento existe y el profesor es dueño del examen
@@ -522,12 +772,15 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       if (attempt.exam.profesorId !== professorId) {
         return res.status(403).json({ error: "No autorizado para calificar este intento" });
       }
+      if (attempt.estado !== "finalizado" && !attempt.finishedAt) {
+        return res.status(409).json({ error: "Solo se pueden calificar intentos finalizados" });
+      }
 
       // Actualizar calificación manual
       const updatedAttempt = await prisma.examAttempt.update({
         where: { id: attemptId },
         data: {
-          calificacionManual: parseFloat(calificacionManual),
+          calificacionManual: grade,
           comentariosCorreccion: comentariosCorreccion || null,
           corregidoPor: professorId,
           corregidoAt: new Date()

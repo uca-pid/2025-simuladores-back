@@ -528,7 +528,7 @@ class CodeExecutionService {
         };
       }
 
-      return this.armarResultado(run, startTime, timeout);
+      return this.armarResultado(run, startTime, presupuesto);
     } finally {
       await this.cleanupExecutionDir(dir);
     }
@@ -618,6 +618,11 @@ rl.on('close', () => {
     extension: string,
     datasets?: DatasetFile[]
   ): Promise<{ dir: string; codeFile: string }> {
+    const reservedCodeName = `code${extension}`.toLowerCase();
+    if (datasets?.some(dataset => path.basename(dataset.name).toLowerCase() === reservedCodeName)) {
+      throw new Error(`El nombre de dataset "${reservedCodeName}" está reservado para el código del examen`);
+    }
+
     const dir = path.join(this.tempDir, `exec_${randomBytes(16).toString('hex')}`);
     await mkdir(dir, { recursive: true });
 

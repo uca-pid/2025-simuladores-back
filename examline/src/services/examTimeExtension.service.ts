@@ -2,6 +2,12 @@ import { type PrismaClient } from "@prisma/client";
 
 /** Extensión tal como se guarda: attemptId null = para todos los alumnos de la ventana. */
 type Extension = { attemptId: number | null; minutos: number };
+const ONLINE_ACTIVITY_WINDOW_MS = 45_000;
+
+export function isAttemptOnline(lastActivityAt: Date | null, now = new Date()): boolean {
+  return lastActivityAt !== null
+    && now.getTime() - lastActivityAt.getTime() <= ONLINE_ACTIVITY_WINDOW_MS;
+}
 
 /** Minutos extra que tiene un intento: las extensiones para todos más las suyas propias. */
 export function minutosExtraDeIntento(extensiones: Extension[], attemptId?: number | null): number {
@@ -52,38 +58,39 @@ export async function getMinutosExtra(prisma: PrismaClient, examWindowId: number
  */
 export async function getTiempoDeVentana(prisma: PrismaClient, examWindowId: number) {
   const window = await prisma.examWindow.findUnique({ where: { id: examWindowId } });
-  if (!window || window.sinTiempo || !window.fechaInicio || !window.duracion) {
-    return null;
-  }
+  if (!window) return null;
 
-  const extensiones = await prisma.examTimeExtension.findMany({
+  const tieneTiempo = !window.sinTiempo && Boolean(window.fechaInicio && window.duracion);
+  const extensiones = tieneTiempo ? await prisma.examTimeExtension.findMany({
     where: { examWindowId },
     include: {
       profesor: { select: { nombre: true } },
       attempt: { select: { user: { select: { nombre: true } } } }
     },
     orderBy: { createdAt: 'desc' }
-  });
+  }) : [];
 
   const intentos = await prisma.examAttempt.findMany({
     where: { examWindowId, estado: 'en_progreso' },
-    include: { user: { select: { id: true, nombre: true, email: true } } },
+    select: { id: true, lastActivityAt: true, user: { select: { id: true, nombre: true, email: true } } },
     orderBy: { user: { nombre: 'asc' } }
   });
 
-  const minutosGlobales = minutosExtraDeIntento(extensiones, null);
+  const minutosGlobales = tieneTiempo ? minutosExtraDeIntento(extensiones, null) : 0;
 
   return {
-    finOriginal: finConExtension(window, 0),
+    finOriginal: tieneTiempo ? finConExtension(window, 0) : null,
     minutosGlobales,
-    finParaTodos: finConExtension(window, minutosGlobales),
+    finParaTodos: tieneTiempo ? finConExtension(window, minutosGlobales) : null,
     alumnos: intentos.map(intento => {
-      const minutosExtra = minutosExtraDeIntento(extensiones, intento.id);
+      const minutosExtra = tieneTiempo ? minutosExtraDeIntento(extensiones, intento.id) : 0;
       return {
         attemptId: intento.id,
         alumno: intento.user,
+        enLinea: isAttemptOnline(intento.lastActivityAt),
+        ultimaActividad: intento.lastActivityAt,
         minutosIndividuales: minutosExtra - minutosGlobales,
-        fin: finConExtension(window, minutosExtra)
+        fin: tieneTiempo ? finConExtension(window, minutosExtra) : null
       };
     }),
     historial: extensiones.map(ext => ({

@@ -33,6 +33,7 @@ const UserRoute = require('../src/routes/user.route').default;
 // Mock PrismaClient
 const prismaMock = {
   user: {
+    findFirst: jest.fn(),
     findMany: jest.fn(),
     findUnique: jest.fn(),
     create: jest.fn(),
@@ -55,6 +56,9 @@ const prismaMock = {
     findMany: jest.fn(),
     deleteMany: jest.fn(),
   },
+  examPart: {
+    deleteMany: jest.fn(),
+  },
   inscription: {
     deleteMany: jest.fn(),
   },
@@ -67,6 +71,7 @@ const prismaMock = {
   questionBank: {
     deleteMany: jest.fn(),
   },
+  $transaction: jest.fn(callback => callback(prismaMock)),
 };
 
 const app = express();
@@ -79,53 +84,58 @@ describe('UserRoute tests', () => {
 
   // ================= GET /users/:id =================
   it('GET /users/:id should return user if exists', async () => {
-    prismaMock.user.findUnique.mockResolvedValue({ id: 1, nombre: 'Juan', email: 'juan@b.com', rol: 'student' });
+    prismaMock.user.findFirst.mockResolvedValue({ id: 1, nombre: 'Juan', email: 'juan@b.com', rol: 'student' });
     const res = await request(app).get('/users/1');
     expect(res.statusCode).toBe(200);
     expect(res.body).toHaveProperty('nombre', 'Juan');
   });
 
   it('GET /users/:id should return 404 if user not found', async () => {
-    prismaMock.user.findUnique.mockResolvedValue(null);
+    prismaMock.user.findFirst.mockResolvedValue(null);
     const res = await request(app).get('/users/999');
     expect(res.statusCode).toBe(404);
   });
 
   // ================= POST /signup =================
   it('POST /users/signup should create a new user', async () => {
-    prismaMock.user.findUnique.mockResolvedValue(null);
+    prismaMock.user.findFirst.mockResolvedValue(null);
     prismaMock.user.create.mockResolvedValue({ id: 2, nombre: 'Juan', email: 'juan@b.com', rol: 'student' });
 
-    const res = await request(app).post('/users/signup').send({ nombre: 'Juan', email: 'juan@b.com', password: 'Clave#2026x' });
-    expect(res.statusCode).toBe(201);
-    expect(res.body).toHaveProperty('rol', 'student');
+    const res = await request(app).post('/users/signup').send({ nombre: 'Juan', email: 'juan@b.com', password: 'ClaveSegura1!' });
+    expect(res.statusCode).toBe(202);
+    expect(res.body).toHaveProperty('message');
+    expect(prismaMock.user.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ email: 'juan@b.com', rol: 'student' }),
+    }));
   });
 
   it('POST /users/signup ignora rol del body y siempre crea alumnos (ticket #47)', async () => {
-    prismaMock.user.findUnique.mockResolvedValue(null);
+    prismaMock.user.findFirst.mockResolvedValue(null);
     prismaMock.user.create.mockResolvedValue({ id: 3, nombre: 'X', email: 'x@b.com', rol: 'student' });
 
     for (const rol of ['professor', 'system', 'admin']) {
       const res = await request(app).post('/users/signup').send({ nombre: 'X', email: 'x@b.com', password: 'Clave#2026x', rol });
-      expect(res.statusCode).toBe(201);
+      expect(res.statusCode).toBe(202);
     }
 
+    expect(prismaMock.user.create).toHaveBeenCalledTimes(3);
     for (const [args] of prismaMock.user.create.mock.calls) {
       expect(args.data.rol).toBe('student');
     }
   });
 
-  it('POST /users/signup should return 400 if email exists', async () => {
-    prismaMock.user.findUnique.mockResolvedValue({ id: 1, email: 'a@b.com' });
-    const res = await request(app).post('/users/signup').send({ nombre: 'Juan', email: 'a@b.com', password: 'Clave#2026x' });
-    expect(res.statusCode).toBe(400);
-    expect(res.body).toHaveProperty('error');
+  it('POST /users/signup should return the generic response if email exists', async () => {
+    prismaMock.user.findFirst.mockResolvedValue({ id: 1, email: 'a@b.com' });
+    const res = await request(app).post('/users/signup').send({ nombre: 'Juan', email: 'a@b.com', password: 'ClaveSegura1!' });
+    expect(res.statusCode).toBe(202);
+    expect(res.body).toHaveProperty('message');
+    expect(prismaMock.user.create).not.toHaveBeenCalled();
   });
 
   // ================= POST /login =================
   it('POST /users/login should succeed with correct password', async () => {
     const hashedPassword = await bcrypt.hash('123', 10);
-    prismaMock.user.findUnique.mockResolvedValue({ id: 1, nombre: 'Juan', email: 'a@b.com', password: hashedPassword, rol: 'student' });
+    prismaMock.user.findFirst.mockResolvedValue({ id: 1, nombre: 'Juan', email: 'a@b.com', password: hashedPassword, rol: 'student' });
 
     const res = await request(app).post('/users/login').send({ email: 'a@b.com', password: '123' });
     expect(res.statusCode).toBe(200);
@@ -134,14 +144,14 @@ describe('UserRoute tests', () => {
 
   it('POST /users/login should fail with wrong password', async () => {
     const hashedPassword = await bcrypt.hash('123', 10);
-    prismaMock.user.findUnique.mockResolvedValue({ id: 1, nombre: 'Juan', email: 'a@b.com', password: hashedPassword, rol: 'student' });
+    prismaMock.user.findFirst.mockResolvedValue({ id: 1, nombre: 'Juan', email: 'a@b.com', password: hashedPassword, rol: 'student' });
 
     const res = await request(app).post('/users/login').send({ email: 'a@b.com', password: 'wrong' });
     expect(res.statusCode).toBe(401);
   });
 
   it('POST /users/login should return 401 if email not found', async () => {
-    prismaMock.user.findUnique.mockResolvedValue(null);
+    prismaMock.user.findFirst.mockResolvedValue(null);
     const res = await request(app).post('/users/login').send({ email: 'no@b.com', password: '123' });
     expect(res.statusCode).toBe(401);
   });
@@ -169,7 +179,7 @@ describe('UserRoute tests', () => {
   it('POST /users/login migra una cuenta vieja (bcrypt del SHA-256 del front) al formato nuevo', async () => {
     const email = 'Viejo@B.com';
     const legacy = createHash('sha256').update('Clave#2026x' + email.toLowerCase()).digest('hex');
-    prismaMock.user.findUnique.mockResolvedValue({ id: 5, nombre: 'Viejo', email, password: await bcrypt.hash(legacy, 4), rol: 'student' });
+    prismaMock.user.findFirst.mockResolvedValue({ id: 5, nombre: 'Viejo', email, password: await bcrypt.hash(legacy, 4), rol: 'student' });
     prismaMock.user.update.mockResolvedValue({});
 
     const res = await request(app).post('/users/login').send({ email, password: 'Clave#2026x' });
@@ -182,7 +192,7 @@ describe('UserRoute tests', () => {
   it('POST /users/login con una cuenta ya migrada no acepta el SHA-256 viejo como contraseña', async () => {
     const email = 'nuevo@b.com';
     const legacy = createHash('sha256').update('Clave#2026x' + email).digest('hex');
-    prismaMock.user.findUnique.mockResolvedValue({ id: 6, nombre: 'N', email, password: await bcrypt.hash('Clave#2026x', 4), rol: 'student' });
+    prismaMock.user.findFirst.mockResolvedValue({ id: 6, nombre: 'N', email, password: await bcrypt.hash('Clave#2026x', 4), rol: 'student' });
 
     const res = await request(app).post('/users/login').send({ email, password: legacy });
 
@@ -190,7 +200,7 @@ describe('UserRoute tests', () => {
   });
 
   it('POST /users/login de una cuenta ya migrada no vuelve a re-hashear', async () => {
-    prismaMock.user.findUnique.mockResolvedValue({ id: 7, nombre: 'N', email: 'n@b.com', password: await bcrypt.hash('Clave#2026x', 4), rol: 'student' });
+    prismaMock.user.findFirst.mockResolvedValue({ id: 7, nombre: 'N', email: 'n@b.com', password: await bcrypt.hash('Clave#2026x', 4), rol: 'student' });
 
     const res = await request(app).post('/users/login').send({ email: 'n@b.com', password: 'Clave#2026x' });
 
@@ -231,7 +241,7 @@ describe('UserRoute tests', () => {
 
   // ================= DELETE /users/:id =================
   it('DELETE /users/:id should delete user', async () => {
-    prismaMock.user.findUnique.mockResolvedValue({ id: 2, nombre: 'Juan', exams: [] });
+    prismaMock.user.findUnique.mockResolvedValue({ id: 1, nombre: 'Juan', rol: 'student', exams: [] });
     prismaMock.user.delete.mockResolvedValue({});
     
     const res = await request(app).delete('/users/1');
@@ -241,6 +251,8 @@ describe('UserRoute tests', () => {
 
   // ================= POST /users/reset-password/:token =================
   describe('POST /users/reset-password/:token', () => {
+    // El link trae un token de 64 caracteres hex (en la base se guarda su SHA-256)
+    const TOKEN = 'a'.repeat(64);
     const usuarioConToken = {
       id: 7,
       email: 'Juan@B.com',
@@ -253,7 +265,7 @@ describe('UserRoute tests', () => {
       prismaMock.user.update.mockResolvedValue({});
 
       const res = await request(app)
-        .post('/users/reset-password/tok')
+        .post(`/users/reset-password/${TOKEN}`)
         .send({ password: 'Clave#2026x', email: ' juan@b.com ' });
 
       expect(res.statusCode).toBe(200);
@@ -264,7 +276,7 @@ describe('UserRoute tests', () => {
       prismaMock.user.findUnique.mockResolvedValue(usuarioConToken);
 
       const res = await request(app)
-        .post('/users/reset-password/tok')
+        .post(`/users/reset-password/${TOKEN}`)
         .send({ password: 'Clave#2026x', email: 'otro@b.com' });
 
       expect(res.statusCode).toBe(400);
@@ -274,7 +286,7 @@ describe('UserRoute tests', () => {
 
     it('exige el email', async () => {
       const res = await request(app)
-        .post('/users/reset-password/tok')
+        .post(`/users/reset-password/${TOKEN}`)
         .send({ password: 'hash' });
 
       expect(res.statusCode).toBe(400);

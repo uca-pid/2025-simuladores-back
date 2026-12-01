@@ -1,54 +1,86 @@
 import { Router, type Request, type Response } from "express"
 import { type PrismaClient } from "@prisma/client"
 import 'dotenv/config';
-import fs from "fs"
-import path from "path"
 import crypto from "crypto"
 import {
   getExamWindowSEBSettings,
   buildSEBXml,
+  configKeyFromSEBXml,
+  isValidSEBRequestHash,
+  sebRequestUrl,
   sebSettingsDesde,
   type SEBConfigParams,
   type ExamWindowSEBSettings
 } from "../services/sebConfig.service"
 import { authenticateToken, requireOwnership, requireRole } from "../middleware/auth"
-import { generateSEBPreviewToken, verifySEBPreviewToken } from "../utils/jwt"
+import { generateSEBPreviewToken, verifySEBPreviewToken, generateToken } from "../utils/jwt"
 import { getExamForSEBPreview } from "../services/exam.service"
-
-// Los .seb de prueba quedan públicos en /examenes con un token de vista previa
-// adentro: se borran pasada una hora para que no se acumulen.
-const VIDA_ARCHIVO_PRUEBA_MS = 60 * 60 * 1000
-
-function borrarPruebasViejas(carpeta: string) {
-  for (const archivo of fs.readdirSync(carpeta)) {
-    if (!archivo.startsWith("prueba_") || !archivo.endsWith(".seb")) continue
-    const ruta = path.join(carpeta, archivo)
-    if (Date.now() - fs.statSync(ruta).mtimeMs > VIDA_ARCHIVO_PRUEBA_MS) {
-      fs.unlinkSync(ruta)
-    }
-  }
-}
 
 const ExamStartRoute = (prisma: PrismaClient) => {
   const router = Router()
   const FRONTEND_URL1 = process.env.FRONTEND_URL || "http://localhost:3000"
   const BACKEND_URL = process.env.BACKEND_URL || `http://localhost:${process.env.PORT || 4000}`
 
-  // Ruta para descargar el .seb dinámico
-  router.get("/download/:examId/:windowId/:token", async (req: Request, res: Response) => {
-    const { examId, windowId, token } = req.params
+  const storeSEBConfigFile = async (id: string, plist: string) => {
+    const now = new Date()
+    await prisma.sEBConfigFile.deleteMany({ where: { expiresAt: { lte: now } } })
+    await prisma.sEBConfigFile.create({
+      data: { id, plist, expiresAt: new Date(now.getTime() + 10 * 60 * 1000) }
+    })
+  }
+
+  router.get("/file/:fileId", async (req: Request, res: Response) => {
+    const fileId = decodeURIComponent(req.params.fileId).replace(/\.seb$/i, "")
+    const entry = await prisma.sEBConfigFile.findUnique({ where: { id: fileId } })
+    if (!entry || entry.expiresAt <= new Date()) {
+      if (entry) {
+        await prisma.sEBConfigFile.deleteMany({ where: { id: fileId, expiresAt: { lte: new Date() } } })
+      }
+      return res.status(404).send("Archivo SEB vencido")
+    }
+    res.setHeader("Content-Type", "application/x-safeexambrowser-config")
+    res.setHeader("Content-Disposition", `attachment; filename="${fileId}.seb"`)
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private")
+    res.send(entry.plist)
+  })
+
+  // Ruta para descargar el .seb dinámico. El JWT nunca entra a la URL ni al archivo.
+  router.post("/download/:examId/:windowId", authenticateToken, requireRole(['student']), async (req: Request, res: Response) => {
+    const examId = Number(req.params.examId)
+    const windowId = Number(req.params.windowId)
+    const userId = req.user!.userId
+
+    if (!Number.isInteger(examId) || examId < 1 || !Number.isInteger(windowId) || windowId < 1) {
+      return res.status(400).json({ error: "IDs de examen y ventana inválidos" })
+    }
 
     // Validar que el examen exista en la base de datos
     const exam = await prisma.exam.findUnique({
-      where: { id: Number(examId) }
+      where: { id: examId },
+      include: { partes: { select: { tipo: true }, take: 1 } }
     })
 
     if (!exam) return res.status(404).json({ error: "Examen no encontrado" })
     const examWindow = await prisma.examWindow.findUnique({
-      where: { id: Number(windowId) }
+      where: { id: windowId }
     })
 
     if (!examWindow) return res.status(404).json({ error: "Ventana de examen no encontrada" })
+    if (examWindow.examId !== exam.id) {
+      return res.status(403).json({ error: "La ventana no corresponde a este examen" })
+    }
+
+    const inscription = await prisma.inscription.findUnique({
+      where: {
+        userId_examWindowId: {
+          userId,
+          examWindowId: examWindow.id
+        }
+      }
+    })
+    if (!inscription || inscription.cancelledAt) {
+      return res.status(403).json({ error: "No estás inscrito en esta ventana" })
+    }
 
     // Obtener configuración de SEB desde la base de datos
     const sebSettings = await getExamWindowSEBSettings(prisma, Number(windowId))
@@ -57,49 +89,147 @@ const ExamStartRoute = (prisma: PrismaClient) => {
       return res.status(500).json({ error: "Error al obtener configuración de SEB" })
     }
 
-    const frontUrl = `${FRONTEND_URL1}/exam-attempt/${examId}?windowId=${windowId}&token=${token}`;
+    const examRoute = exam.tipo === 'programming' || exam.partes[0]?.tipo === 'programming'
+      ? 'programming-exam'
+      : 'exam-attempt'
+    const exchangeCode = crypto.randomBytes(32).toString("hex")
+    const codeHash = crypto.createHash("sha256").update(exchangeCode).digest("hex")
+    const frontUrl = new URL(`/${examRoute}/${examId}/seb/${windowId}/${exchangeCode}`, FRONTEND_URL1)
+    frontUrl.searchParams.set("windowId", String(windowId))
+    frontUrl.searchParams.set("sebExchange", exchangeCode)
 
     // Construir parámetros para el builder
     const params: SEBConfigParams = {
       examId: Number(examId),
       windowId: Number(windowId),
-      token,
-      frontUrl,
+      token: exchangeCode,
+      frontUrl: frontUrl.toString(),
       backendUrl: BACKEND_URL,
-      // Sin contraseñas acá: buildSEBXml usa las configuradas en la ventana
-      // (sebQuitPassword / sebSettingsPassword, por defecto "12345").
+      // Las contraseñas se toman de la configuración segura de esta ventana.
     }
 
     // Construir el XML usando la configuración de la base de datos
     const sebPlist = buildSEBXml(params, sebSettings)
+    const configKey = configKeyFromSEBXml(sebPlist)
+    await prisma.sEBExchangeCode.create({
+      data: {
+        codeHash,
+        configKey,
+        userId,
+        examId,
+        examWindowId: windowId,
+        expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+      }
+    })
 
-    // Carpeta donde se guardarán los .seb
-  const examsFolder = path.join(process.cwd(), "examenes");
-  if (!fs.existsSync(examsFolder)) fs.mkdirSync(examsFolder);
-   const fileName = `examen_${examId}.seb`;
-    const filePath = path.join(examsFolder, fileName);
-
-    // Guardar el .seb en la carpeta
-    fs.writeFileSync(filePath, sebPlist, "utf8");
-
-    // Devolver la URL para que el frontend la abra
-    // Construir la URL usando la configuración del backend hosteado
-    const backendHost = BACKEND_URL.replace('http://', '').replace('https://', '');
-    const sebUrl = `seb://${backendHost}/examenes/${fileName}`;
-    res.json({ sebUrl });
+    const fileName = `examen_${examId}_${windowId}_${crypto.randomUUID()}.seb`
+    const fileId = crypto.randomBytes(32).toString("hex")
+    await storeSEBConfigFile(fileId, sebPlist)
+    const backendHost = BACKEND_URL.replace(/^https?:\/\//, '')
+    res.setHeader("Cache-Control", "no-store")
+    res.json({
+      sebUrl: `seb://${backendHost}/exam-start/file/${fileId}.seb`,
+      fileUrl: `${BACKEND_URL}/exam-start/file/${fileId}.seb`,
+      filename: fileName,
+    })
     
+  })
+
+  // Intercambio único: convierte el código incluido en el .seb en un JWT normal
+  // que queda solo en el localStorage de esa instancia de SEB.
+  router.post("/exchange", async (req: Request, res: Response) => {
+    const code = typeof req.body.code === "string" ? req.body.code.trim() : ""
+    if (!/^[a-f0-9]{64}$/i.test(code)) {
+      if (process.env.NODE_ENV !== "production") {
+        console.warn("[SEB exchange] rejected: invalid code format")
+      }
+      return res.status(400).json({ error: "Código de sesión inválido" })
+    }
+
+    const codeHash = crypto.createHash("sha256").update(code).digest("hex")
+    const exchange = await prisma.sEBExchangeCode.findUnique({ where: { codeHash } })
+    if (!exchange || exchange.usedAt || exchange.expiresAt <= new Date()) {
+      if (process.env.NODE_ENV !== "production") {
+        const reason = !exchange ? "unknown code" : exchange.usedAt ? "code already used" : "code expired"
+        console.warn(`[SEB exchange] rejected: ${reason}`)
+      }
+      return res.status(403).json({ error: "El código venció o ya fue utilizado" })
+    }
+
+    const configKeyHash = req.get("X-SafeExamBrowser-ConfigKeyHash")
+    if (!isValidSEBRequestHash(
+      sebRequestUrl(req),
+      exchange.configKey,
+      configKeyHash
+    )) {
+      if (process.env.NODE_ENV !== "production") {
+        console.warn(`[SEB exchange] rejected: ${configKeyHash ? "config key hash mismatch" : "config key hash header missing"}`)
+      }
+      return res.status(403).json({ error: "La configuración de Safe Exam Browser no es válida" })
+    }
+
+    const now = new Date()
+    const exchanged = await prisma.sEBExchangeCode.updateMany({
+      where: { id: exchange.id, usedAt: null, expiresAt: { gt: now } },
+      data: { usedAt: now },
+    })
+    if (exchanged.count !== 1) {
+      if (process.env.NODE_ENV !== "production") {
+        console.warn("[SEB exchange] rejected: concurrent or expired code")
+      }
+      return res.status(409).json({ error: "El código ya está siendo utilizado" })
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { id: exchange.userId },
+      select: { id: true, email: true, nombre: true, rol: true },
+    })
+    if (!user || user.rol !== "student") {
+      return res.status(403).json({ error: "Usuario no válido para esta sesión" })
+    }
+
+    const inscription = await prisma.inscription.findUnique({
+      where: {
+        userId_examWindowId: {
+          userId: user.id,
+          examWindowId: exchange.examWindowId,
+        }
+      }
+    })
+    if (!inscription || inscription.cancelledAt) {
+      return res.status(403).json({ error: "La inscripción ya no está activa" })
+    }
+
+    const token = generateToken({
+      userId: user.id,
+      email: user.email,
+      nombre: user.nombre,
+      rol: user.rol,
+      sebExchangeCodeId: exchange.id,
+    })
+    res.setHeader("Cache-Control", "no-store")
+    res.json({ token, user })
+    if (process.env.NODE_ENV !== "production") {
+      console.info("[SEB exchange] accepted")
+    }
   })
 
   // POST /exam-start/test-download - .seb de prueba con la configuración del formulario
   // (aunque no esté guardada) que abre el examen en vista previa dentro de SEB
   router.post("/test-download", authenticateToken, requireRole(['professor']), requireOwnership(prisma, 'exam'), async (req: Request, res: Response) => {
     const examId = Number(req.body.examId)
+    if (!Number.isInteger(examId) || examId < 1) {
+      return res.status(400).json({ error: "ID de examen inválido" })
+    }
     const sebSettings = sebSettingsDesde(req.body)
 
-    // El token va en el fragmento (#): el navegador no lo manda al servidor del front
+    // SEB puede descartar fragmentos y parámetros de la URL inicial; el token
+    // de alcance corto viaja en el path y sólo se envía al back en el Authorization header.
     const previewToken = generateSEBPreviewToken(req.user!.userId, examId)
-    const fragmento = new URLSearchParams({ previewToken, quitUrl: sebSettings.quitUrl }).toString()
-    const frontUrl = `${FRONTEND_URL1}/exam-preview/${examId}#${fragmento}`
+    const previewUrl = new URL(`/exam-preview/${examId}/${previewToken}`, FRONTEND_URL1)
+    previewUrl.searchParams.set("previewToken", previewToken)
+    previewUrl.searchParams.set("quitUrl", sebSettings.quitUrl)
+    const frontUrl = previewUrl.toString()
 
     const params: SEBConfigParams = {
       examId,
@@ -110,23 +240,16 @@ const ExamStartRoute = (prisma: PrismaClient) => {
     }
     const sebPlist = buildSEBXml(params, sebSettings)
 
-    try {
-      const examsFolder = path.join(process.cwd(), "examenes")
-      if (!fs.existsSync(examsFolder)) fs.mkdirSync(examsFolder)
-      borrarPruebasViejas(examsFolder)
-
-      const fileName = `prueba_${crypto.randomUUID()}.seb`
-      fs.writeFileSync(path.join(examsFolder, fileName), sebPlist, "utf8")
-
-      const backendHost = BACKEND_URL.replace(/^https?:\/\//, '')
-      res.json({
-        sebUrl: `seb://${backendHost}/examenes/${fileName}`,
-        archivoUrl: `${BACKEND_URL}/examenes/${fileName}`
-      })
-    } catch (error) {
-      console.error('Error generando .seb de prueba:', error)
-      res.status(500).json({ error: "No se pudo generar el archivo de prueba" })
-    }
+    const fileName = `prueba_${crypto.randomUUID()}.seb`
+    const fileId = crypto.randomBytes(32).toString("hex")
+    await storeSEBConfigFile(fileId, sebPlist)
+    const backendHost = BACKEND_URL.replace(/^https?:\/\//, '')
+    res.setHeader("Cache-Control", "no-store")
+    res.json({
+      sebUrl: `seb://${backendHost}/exam-start/file/${fileId}.seb`,
+      fileUrl: `${BACKEND_URL}/exam-start/file/${fileId}.seb`,
+      filename: fileName,
+    })
   })
 
   // GET /exam-start/preview/:examId - Examen para la vista previa dentro de SEB,

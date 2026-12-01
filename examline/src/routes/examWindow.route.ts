@@ -1,5 +1,6 @@
 import { type PrismaClient } from "@prisma/client";
 import { Router } from "express";
+import crypto from "crypto";
 import { authenticateToken, requireRole } from "../middleware/auth.ts";
 import {
   parseLocalDate,
@@ -17,6 +18,13 @@ import {
 import { getTiempoDeVentana, otorgarExtension } from "../services/examTimeExtension.service.ts";
 
 const MODOS_AVANCE_PARTE = ['libre', 'manual', 'codigo'];
+const ESTADOS_VENTANA = ['programada', 'cerrada_inscripciones', 'en_curso', 'finalizada'] as const;
+const TRANSICIONES_ESTADO: Record<string, readonly string[]> = {
+  programada: ['programada', 'cerrada_inscripciones', 'en_curso', 'finalizada'],
+  cerrada_inscripciones: ['cerrada_inscripciones', 'programada', 'en_curso', 'finalizada'],
+  en_curso: ['en_curso', 'finalizada'],
+  finalizada: ['finalizada'],
+};
 
 // Campos de configuración de Safe Exam Browser que el profesor edita en la ventana
 const sebBooleanFields = [
@@ -50,6 +58,87 @@ const sebBooleanFields = [
 
 const sebNumberFields = ["sebKioskMode", "sebBrowserViewMode", "sebClipboardPolicy"] as const;
 const sebStringFields = ["sebQuitUrl", "sebQuitPassword", "sebSettingsPassword"] as const;
+const DEFAULT_SEB_QUIT_URL = process.env.SEB_QUIT_URL || process.env.FRONTEND_URL || "http://localhost:3000/";
+const MIN_SEB_PASSWORD_LENGTH = 16;
+
+function isIntegerInput(value: unknown): boolean {
+  if (typeof value !== "number" && typeof value !== "string") return false;
+  if (typeof value === "string" && !/^\d+$/.test(value.trim())) return false;
+  return Number.isInteger(Number(value));
+}
+
+const studentExamWindowSelect = (userId: number) => ({
+  id: true,
+  examId: true,
+  nombre: true,
+  fechaInicio: true,
+  duracion: true,
+  modalidad: true,
+  cupoMaximo: true,
+  notas: true,
+  estado: true,
+  activa: true,
+  sinTiempo: true,
+  usaSEB: true,
+  notasPublicadas: true,
+  exam: {
+    select: {
+      id: true,
+      titulo: true,
+      eliminado: true,
+      profesor: { select: { nombre: true } }
+    }
+  },
+  inscripciones: {
+    where: { userId, cancelledAt: null },
+    select: { id: true }
+  },
+  _count: {
+    select: {
+      inscripciones: { where: { cancelledAt: null } }
+    }
+  }
+});
+
+function serializeStudentExamWindow(window: {
+  id: number;
+  examId: number;
+  nombre: string;
+  fechaInicio: Date | null;
+  duracion: number | null;
+  modalidad: string;
+  cupoMaximo: number;
+  notas: string | null;
+  estado: string;
+  activa: boolean;
+  sinTiempo: boolean;
+  usaSEB: boolean;
+  notasPublicadas: boolean;
+  exam: { id: number; titulo: string; eliminado: boolean; profesor: { nombre: string } };
+  inscripciones: Array<{ id: number }>;
+  _count: { inscripciones: number };
+}) {
+  const { exam, inscripciones, _count, ...safeWindow } = window;
+
+  return {
+    id: safeWindow.id,
+    examId: safeWindow.examId,
+    nombre: safeWindow.nombre,
+    fechaInicio: safeWindow.fechaInicio,
+    duracion: safeWindow.duracion,
+    modalidad: safeWindow.modalidad,
+    cupoMaximo: safeWindow.cupoMaximo,
+    notas: safeWindow.notas,
+    estado: safeWindow.estado,
+    activa: safeWindow.activa,
+    sinTiempo: safeWindow.sinTiempo,
+    usaSEB: safeWindow.usaSEB,
+    notasPublicadas: safeWindow.notasPublicadas,
+    exam: { id: exam.id, titulo: exam.titulo, profesor: exam.profesor },
+    cupoDisponible: window.cupoMaximo - _count.inscripciones,
+    yaInscrito: inscripciones.length > 0
+  };
+}
 
 /** Toma del body solo los campos de SEB presentes, con su tipo correcto. */
 function getSEBSettings(body: Record<string, any>) {
@@ -74,6 +163,20 @@ function getSEBSettings(body: Record<string, any>) {
   return settings;
 }
 
+function getSharedSEBSettings(settings: Record<string, boolean | number | string>) {
+  const shared: Record<string, boolean | number | string> = {};
+  for (const [field, value] of Object.entries(settings)) {
+    if (!sebStringFields.includes(field as typeof sebStringFields[number])) {
+      shared[field] = value;
+    }
+  }
+  return shared;
+}
+
+function generateSEBPassword() {
+  return crypto.randomBytes(24).toString("base64url");
+}
+
 const ExamWindowRoute = (prisma: PrismaClient) => {
   const router = Router();
 
@@ -81,15 +184,49 @@ const ExamWindowRoute = (prisma: PrismaClient) => {
   const { examId, nombre, fechaInicio, duracion, modalidad, cupoMaximo, notas, sinTiempo, usaSEB, kioskMode, modoAvanceParte } = req.body;
 
   try {
-        const examIdNumber = parseInt(examId);
-        const duracionNumber = duracion ? parseInt(duracion) : null;
-        const cupoMaximoNumber = parseInt(cupoMaximo);
-        const isSinTiempo = Boolean(sinTiempo);
+        if (!isIntegerInput(examId) || Number(examId) < 1) {
+          return res.status(400).json({ error: "examId debe ser un número entero válido" });
+        }
+        const examIdNumber = Number(examId);
+        const isSinTiempo = sinTiempo === undefined ? false : sinTiempo;
+        const usaSEBEnabled = usaSEB === undefined ? false : usaSEB;
 
-        if (isNaN(examIdNumber)) {
-          return res
-            .status(400)
-            .json({ error: "examId debe ser un número válido" });
+        if (typeof isSinTiempo !== "boolean" || typeof usaSEBEnabled !== "boolean") {
+          return res.status(400).json({ error: "sinTiempo y usaSEB deben ser booleanos" });
+        }
+        if (nombre !== undefined && (typeof nombre !== "string" || !nombre.trim())) {
+          return res.status(400).json({ error: "El nombre de la ventana debe ser un texto no vacío" });
+        }
+        if (typeof modalidad !== "string" || !["remoto", "presencial"].includes(modalidad)) {
+          return res.status(400).json({ error: 'Modalidad debe ser "remoto" o "presencial"' });
+        }
+        if (!isIntegerInput(cupoMaximo) || Number(cupoMaximo) < 1) {
+          return res.status(400).json({ error: "El cupo máximo debe ser un número entero mayor a 0" });
+        }
+        const cupoMaximoNumber = Number(cupoMaximo);
+        if (notas !== undefined && notas !== null && typeof notas !== "string") {
+          return res.status(400).json({ error: "Las notas deben ser texto o null" });
+        }
+        if (modoAvanceParte !== undefined && !MODOS_AVANCE_PARTE.includes(modoAvanceParte)) {
+          return res.status(400).json({ error: 'Modo de avance entre partes inválido' });
+        }
+        for (const field of sebBooleanFields) {
+          if (req.body[field] !== undefined && typeof req.body[field] !== "boolean") {
+            return res.status(400).json({ error: `El campo ${field} debe ser booleano` });
+          }
+        }
+        for (const field of [...sebNumberFields, "kioskMode"]) {
+          if (req.body[field] !== undefined) {
+            const value = Number(req.body[field]);
+            if (!isIntegerInput(req.body[field]) || value < 0) {
+              return res.status(400).json({ error: `El campo ${field} debe ser un número entero no negativo` });
+            }
+          }
+        }
+        for (const field of sebStringFields) {
+          if (req.body[field] !== undefined && typeof req.body[field] !== "string") {
+            return res.status(400).json({ error: `El campo ${field} debe ser texto` });
+          }
         }
 
         const exam = await prisma.exam.findFirst({
@@ -103,43 +240,45 @@ const ExamWindowRoute = (prisma: PrismaClient) => {
         }
 
         // Validaciones para ventanas con tiempo
+        let fechaInicioDate: Date | null = null;
+        if (fechaInicio !== undefined && fechaInicio !== null && fechaInicio !== "") {
+          if (typeof fechaInicio !== "string") {
+            return res.status(400).json({ error: "La fecha de inicio no es válida" });
+          }
+          try {
+            fechaInicioDate = parseLocalDate(fechaInicio);
+          } catch {
+            return res.status(400).json({ error: "La fecha de inicio no es válida" });
+          }
+          if (Number.isNaN(fechaInicioDate.getTime())) {
+            return res.status(400).json({ error: "La fecha de inicio no es válida" });
+          }
+        }
+        let duracionNumber: number | null = null;
+        if (duracion !== undefined && duracion !== null && duracion !== "") {
+          if (!isIntegerInput(duracion) || Number(duracion) < 1) {
+            return res.status(400).json({ error: "La duración debe ser un número entero mayor a 0" });
+          }
+          duracionNumber = Number(duracion);
+        }
         if (!isSinTiempo) {
-          if (!fechaInicio || !duracionNumber || !modalidad || !cupoMaximoNumber) {
+          if (!fechaInicioDate || !duracionNumber) {
             return res
               .status(400)
               .json({ error: "Faltan campos requeridos para ventana con tiempo" });
           }
+        }
 
-          if (duracionNumber < 1) {
-            return res
-              .status(400)
-              .json({ error: "La duración debe ser mayor a 0 minutos" });
-          }
-        } else {
-          // Validaciones para ventanas sin tiempo
-          if (!modalidad || !cupoMaximoNumber) {
-            return res
-              .status(400)
-              .json({ error: "Faltan campos requeridos para ventana sin tiempo" });
+        const sebSettings = getSEBSettings(req.body);
+        for (const field of ["sebQuitPassword", "sebSettingsPassword"] as const) {
+          if (typeof sebSettings[field] === "string" && sebSettings[field].length < MIN_SEB_PASSWORD_LENGTH) {
+            return res.status(400).json({ error: "Las contraseñas de SEB deben tener al menos 16 caracteres" });
           }
         }
-
-        if (!["remoto", "presencial"].includes(modalidad)) {
-          return res
-            .status(400)
-            .json({ error: 'Modalidad debe ser "remoto" o "presencial"' });
-        }
-
-        if (modoAvanceParte !== undefined && !MODOS_AVANCE_PARTE.includes(modoAvanceParte)) {
-          return res
-            .status(400)
-            .json({ error: 'Modo de avance entre partes inválido' });
-        }
-
-        if (cupoMaximoNumber < 1) {
-          return res
-            .status(400)
-            .json({ error: "El cupo máximo debe ser mayor a 0" });
+        if (usaSEBEnabled) {
+          if (!sebSettings.sebQuitUrl) sebSettings.sebQuitUrl = DEFAULT_SEB_QUIT_URL;
+          if (!sebSettings.sebQuitPassword) sebSettings.sebQuitPassword = generateSEBPassword();
+          if (!sebSettings.sebSettingsPassword) sebSettings.sebSettingsPassword = generateSEBPassword();
         }
 
         // Preparar datos para la creación
@@ -153,20 +292,31 @@ const ExamWindowRoute = (prisma: PrismaClient) => {
           cupoMaximo: cupoMaximoNumber,
           notas: notas || null,
           sinTiempo: isSinTiempo,
-          usaSEB: Boolean(usaSEB),
-          kioskMode: kioskMode,
+          usaSEB: usaSEBEnabled,
+          kioskMode: kioskMode === undefined ? undefined : Number(kioskMode),
           modoAvanceParte: modoAvanceParte || 'libre',
-          ...getSEBSettings(req.body),
+          ...sebSettings,
           codigoParte: modoAvanceParte === 'codigo' ? generateCodigoParte() : null,
           estado: isSinTiempo ? 'programada' : 'programada'
         };
 
+        // Las restricciones se comparten por examen; la URL y las contraseñas
+        // se mantienen en cada ventana.
+        const examSEBData: any = {
+          usaSEB: usaSEBEnabled,
+          kioskMode: kioskMode !== undefined ? Number(kioskMode) : 0,
+          ...getSharedSEBSettings(sebSettings),
+        };
         // Solo agregar fecha y duración si no es sin tiempo
         if (!isSinTiempo) {
-          const fechaInicioDate = parseLocalDate(fechaInicio);
           windowData.fechaInicio = fechaInicioDate;
           windowData.duracion = duracionNumber;
         }
+
+        await prisma.exam.update({
+          where: { id: examIdNumber },
+          data: examSEBData,
+        });
 
         const examWindow = await prisma.examWindow.create({
           data: windowData,
@@ -245,36 +395,14 @@ router.get('/por-codigo/:codigo', authenticateToken, requireRole(['student']), a
 
     const examWindow = await prisma.examWindow.findUnique({
       where: { codigo },
-      omit: { codigoParte: true },
-      include: {
-        exam: {
-          select: {
-            id: true,
-            titulo: true,
-            eliminado: true,
-            profesor: { select: { nombre: true } }
-          }
-        },
-        inscripciones: {
-          where: { cancelledAt: null },
-          select: { id: true, userId: true }
-        }
-      }
+      select: studentExamWindowSelect(req.user!.userId)
     });
 
     if (!examWindow || examWindow.exam.eliminado) {
       return res.status(404).json({ error: 'Código inválido' });
     }
 
-    const inscripcionesActivas = examWindow.inscripciones.length;
-    const cupoDisponible = examWindow.cupoMaximo - inscripcionesActivas;
-    const yaInscrito = examWindow.inscripciones.some(ins => ins.userId === req.user!.userId);
-
-    res.json({
-      ...examWindow,
-      cupoDisponible,
-      yaInscrito
-    });
+    res.json(serializeStudentExamWindow(examWindow));
   } catch (error: any) {
     console.error('Error buscando ventana por código:', error);
     res.status(500).json({ error: 'Error interno del servidor' });
@@ -364,41 +492,13 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
 
     const examWindows = await prisma.examWindow.findMany({
       where: whereClause,
-      omit: { codigoParte: true },
-      include: {
-        exam: {
-          select: {
-            id: true,
-            titulo: true,
-            profesor: {
-              select: { nombre: true }
-            }
-          }
-        },
-        inscripciones: {
-          where: { cancelledAt: null }, // Solo inscripciones activas
-          select: { id: true, userId: true }
-        }
-      },
+      select: studentExamWindowSelect(req.user!.userId),
       orderBy: {
         fechaInicio: 'asc'
       }
     });
 
-    // 🔍 DEBUG: Calcular cupos disponibles
-    const examWindowsWithInfo = examWindows.map(window => {
-      const inscripcionesActivas = window.inscripciones.length;
-      const cupoDisponible = window.cupoMaximo - inscripcionesActivas;
-      const yaInscrito = window.inscripciones.some(ins => ins.userId === req.user!.userId);
-
-      return {
-        ...window,
-        cupoDisponible,
-        yaInscrito
-      };
-    });
-
-    res.json(examWindowsWithInfo);
+    res.json(examWindows.map(serializeStudentExamWindow));
   } catch (error: any) {
     console.error('❌ Error obteniendo ventanas disponibles:', error);
     res.status(500).json({ error: 'Error interno del servidor' });
@@ -413,6 +513,60 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
     const { nombre, fechaInicio, duracion, modalidad, cupoMaximo, notas, activa, estado, usaSEB, sinTiempo, modoAvanceParte, kioskMode } = req.body;
 
     try {
+      if (!Number.isInteger(windowId) || windowId < 1) {
+        return res.status(400).json({ error: 'ID de ventana inválido' });
+      }
+      if (nombre !== undefined && (typeof nombre !== 'string' || !nombre.trim())) {
+        return res.status(400).json({ error: 'El nombre de la ventana debe ser un texto no vacío' });
+      }
+      if (fechaInicio !== undefined && fechaInicio !== null && fechaInicio !== '') {
+        if (typeof fechaInicio !== 'string' || Number.isNaN(new Date(fechaInicio).getTime())) {
+          return res.status(400).json({ error: 'La fecha de inicio no es válida' });
+        }
+      }
+      if (duracion !== undefined && duracion !== null) {
+        const duracionNumber = Number(duracion);
+        if (!isIntegerInput(duracion) || duracionNumber < 1) {
+          return res.status(400).json({ error: 'La duración debe ser un número entero mayor a 0' });
+        }
+      }
+      if (cupoMaximo !== undefined) {
+        const cupoNumber = Number(cupoMaximo);
+        if (!isIntegerInput(cupoMaximo) || cupoNumber < 1) {
+          return res.status(400).json({ error: 'El cupo máximo debe ser un número entero mayor a 0' });
+        }
+      }
+      if (modalidad !== undefined && !['remoto', 'presencial'].includes(modalidad)) {
+        return res.status(400).json({ error: 'Modalidad debe ser "remoto" o "presencial"' });
+      }
+      if (notas !== undefined && notas !== null && typeof notas !== 'string') {
+        return res.status(400).json({ error: 'Las notas deben ser texto o null' });
+      }
+      for (const field of ['activa', 'usaSEB', 'sinTiempo', ...sebBooleanFields]) {
+        if (req.body[field] !== undefined && typeof req.body[field] !== 'boolean') {
+          return res.status(400).json({ error: `El campo ${field} debe ser booleano` });
+        }
+      }
+      for (const field of [...sebNumberFields, 'kioskMode']) {
+        if (req.body[field] !== undefined) {
+          const value = Number(req.body[field]);
+          if (!isIntegerInput(req.body[field]) || value < 0) {
+            return res.status(400).json({ error: `El campo ${field} debe ser un número entero no negativo` });
+          }
+        }
+      }
+      for (const field of sebStringFields) {
+        if (req.body[field] !== undefined && typeof req.body[field] !== 'string') {
+          return res.status(400).json({ error: `El campo ${field} debe ser texto` });
+        }
+      }
+      if (estado !== undefined && (typeof estado !== 'string' || !ESTADOS_VENTANA.includes(estado as typeof ESTADOS_VENTANA[number]))) {
+        return res.status(400).json({ error: 'Estado de ventana inválido' });
+      }
+      if (modoAvanceParte !== undefined && !MODOS_AVANCE_PARTE.includes(modoAvanceParte)) {
+        return res.status(400).json({ error: 'Modo de avance entre partes inválido' });
+      }
+
       // Verificar que la ventana existe y pertenece al profesor
       const existingWindow = await prisma.examWindow.findFirst({
         where: {
@@ -420,31 +574,91 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
           exam: {
             profesorId: req.user!.userId
           }
-        }
+        },
+        include: { exam: true }
       });
 
       if (!existingWindow) {
         return res.status(404).json({ error: 'Ventana no encontrada o no tienes permisos' });
       }
+      if (
+        estado !== undefined &&
+        !TRANSICIONES_ESTADO[existingWindow.estado]?.includes(estado)
+      ) {
+        return res.status(400).json({ error: 'Transición de estado de ventana no permitida' });
+      }
+      if (
+        duracion === null &&
+        !(sinTiempo === true || (sinTiempo === undefined && existingWindow.sinTiempo))
+      ) {
+        return res.status(400).json({ error: 'La duración no puede ser null en una ventana con tiempo' });
+      }
+      if (
+        fechaInicio === null &&
+        !(sinTiempo === true || (sinTiempo === undefined && existingWindow.sinTiempo))
+      ) {
+        return res.status(400).json({ error: 'La fecha de inicio no puede ser null en una ventana con tiempo' });
+      }
 
       const updateData: any = {};
 
       if (nombre !== undefined) updateData.nombre = nombre;
-      if (fechaInicio) updateData.fechaInicio = new Date(fechaInicio);
-      if (duracion !== undefined) updateData.duracion = Number(duracion);
-      if (modalidad) updateData.modalidad = modalidad;
+      if (fechaInicio === null) updateData.fechaInicio = null;
+      else if (fechaInicio) updateData.fechaInicio = new Date(fechaInicio);
+      if (duracion !== undefined) updateData.duracion = duracion === null ? null : Number(duracion);
+      if (modalidad !== undefined) updateData.modalidad = modalidad;
       if (cupoMaximo !== undefined) updateData.cupoMaximo = Number(cupoMaximo);
       if (notas !== undefined) updateData.notas = notas;
       if (activa !== undefined) updateData.activa = activa;
-      if (estado) updateData.estado = estado;
-      if (usaSEB !== undefined) updateData.usaSEB = Boolean(usaSEB);
-      if (sinTiempo !== undefined) updateData.sinTiempo = Boolean(sinTiempo);
+      if (estado !== undefined) updateData.estado = estado;
+      if (usaSEB !== undefined) updateData.usaSEB = usaSEB;
+      if (sinTiempo !== undefined) updateData.sinTiempo = sinTiempo;
       if (kioskMode !== undefined) updateData.kioskMode = Number(kioskMode);
-      Object.assign(updateData, getSEBSettings(req.body));
-      if (modoAvanceParte !== undefined) {
-        if (!MODOS_AVANCE_PARTE.includes(modoAvanceParte)) {
-          return res.status(400).json({ error: 'Modo de avance entre partes inválido' });
+      const submittedSEBSettings = getSEBSettings(req.body);
+      for (const field of ["sebQuitPassword", "sebSettingsPassword"] as const) {
+        if (typeof submittedSEBSettings[field] === "string" && submittedSEBSettings[field].length < MIN_SEB_PASSWORD_LENGTH) {
+          return res.status(400).json({ error: "Las contraseñas de SEB deben tener al menos 16 caracteres" });
         }
+      }
+      Object.assign(updateData, submittedSEBSettings);
+
+      const usaSEBEnabled = usaSEB !== undefined
+        ? Boolean(usaSEB)
+        : Boolean(existingWindow.exam.usaSEB);
+      updateData.usaSEB = usaSEBEnabled;
+      if (usaSEBEnabled) {
+        if (!existingWindow.sebQuitUrl && !submittedSEBSettings.sebQuitUrl) {
+          updateData.sebQuitUrl = DEFAULT_SEB_QUIT_URL;
+        }
+        if (
+          (!existingWindow.sebQuitPassword || existingWindow.sebQuitPassword.trim().length < MIN_SEB_PASSWORD_LENGTH) &&
+          !submittedSEBSettings.sebQuitPassword
+        ) {
+          updateData.sebQuitPassword = generateSEBPassword();
+        }
+        if (
+          (!existingWindow.sebSettingsPassword || existingWindow.sebSettingsPassword.trim().length < MIN_SEB_PASSWORD_LENGTH) &&
+          !submittedSEBSettings.sebSettingsPassword
+        ) {
+          updateData.sebSettingsPassword = generateSEBPassword();
+        }
+      }
+
+      const examSEBData: any = {
+        usaSEB: usaSEBEnabled,
+        ...(kioskMode !== undefined ? { kioskMode: Number(kioskMode) } : {}),
+        ...getSharedSEBSettings(submittedSEBSettings),
+      };
+      await prisma.exam.update({
+        where: { id: existingWindow.examId },
+        data: examSEBData,
+      });
+      await prisma.examWindow.updateMany({
+        where: { examId: existingWindow.examId },
+        data: examSEBData,
+      });
+
+      if (modoAvanceParte !== undefined) {
         updateData.modoAvanceParte = modoAvanceParte;
         if (modoAvanceParte === 'codigo' && !existingWindow.codigoParte) {
           updateData.codigoParte = generateCodigoParte();
