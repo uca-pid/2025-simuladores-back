@@ -54,6 +54,79 @@ const sebStringFields = ["sebQuitUrl", "sebQuitPassword", "sebSettingsPassword"]
 const DEFAULT_SEB_QUIT_URL = process.env.SEB_QUIT_URL || process.env.FRONTEND_URL || "http://localhost:3000/";
 const MIN_SEB_PASSWORD_LENGTH = 16;
 
+const studentExamWindowSelect = (userId: number) => ({
+  id: true,
+  examId: true,
+  nombre: true,
+  fechaInicio: true,
+  duracion: true,
+  modalidad: true,
+  cupoMaximo: true,
+  notas: true,
+  estado: true,
+  activa: true,
+  sinTiempo: true,
+  usaSEB: true,
+  notasPublicadas: true,
+  exam: {
+    select: {
+      id: true,
+      titulo: true,
+      eliminado: true,
+      profesor: { select: { nombre: true } }
+    }
+  },
+  inscripciones: {
+    where: { userId, cancelledAt: null },
+    select: { id: true }
+  },
+  _count: {
+    select: {
+      inscripciones: { where: { cancelledAt: null } }
+    }
+  }
+});
+
+function serializeStudentExamWindow(window: {
+  id: number;
+  examId: number;
+  nombre: string;
+  fechaInicio: Date | null;
+  duracion: number | null;
+  modalidad: string;
+  cupoMaximo: number;
+  notas: string | null;
+  estado: string;
+  activa: boolean;
+  sinTiempo: boolean;
+  usaSEB: boolean;
+  notasPublicadas: boolean;
+  exam: { id: number; titulo: string; eliminado: boolean; profesor: { nombre: string } };
+  inscripciones: Array<{ id: number }>;
+  _count: { inscripciones: number };
+}) {
+  const { exam, inscripciones, _count, ...safeWindow } = window;
+
+  return {
+    id: safeWindow.id,
+    examId: safeWindow.examId,
+    nombre: safeWindow.nombre,
+    fechaInicio: safeWindow.fechaInicio,
+    duracion: safeWindow.duracion,
+    modalidad: safeWindow.modalidad,
+    cupoMaximo: safeWindow.cupoMaximo,
+    notas: safeWindow.notas,
+    estado: safeWindow.estado,
+    activa: safeWindow.activa,
+    sinTiempo: safeWindow.sinTiempo,
+    usaSEB: safeWindow.usaSEB,
+    notasPublicadas: safeWindow.notasPublicadas,
+    exam: { id: exam.id, titulo: exam.titulo, profesor: exam.profesor },
+    cupoDisponible: window.cupoMaximo - _count.inscripciones,
+    yaInscrito: inscripciones.length > 0
+  };
+}
+
 /** Toma del body solo los campos de SEB presentes, con su tipo correcto. */
 function getSEBSettings(body: Record<string, any>) {
   const settings: Record<string, boolean | number | string> = {};
@@ -286,36 +359,14 @@ router.get('/por-codigo/:codigo', authenticateToken, requireRole(['student']), a
 
     const examWindow = await prisma.examWindow.findUnique({
       where: { codigo },
-      omit: { codigoParte: true, sebQuitPassword: true, sebSettingsPassword: true },
-      include: {
-        exam: {
-          select: {
-            id: true,
-            titulo: true,
-            eliminado: true,
-            profesor: { select: { nombre: true } }
-          }
-        },
-        inscripciones: {
-          where: { cancelledAt: null },
-          select: { id: true, userId: true }
-        }
-      }
+      select: studentExamWindowSelect(req.user!.userId)
     });
 
     if (!examWindow || examWindow.exam.eliminado) {
       return res.status(404).json({ error: 'Código inválido' });
     }
 
-    const inscripcionesActivas = examWindow.inscripciones.length;
-    const cupoDisponible = examWindow.cupoMaximo - inscripcionesActivas;
-    const yaInscrito = examWindow.inscripciones.some(ins => ins.userId === req.user!.userId);
-
-    res.json({
-      ...examWindow,
-      cupoDisponible,
-      yaInscrito
-    });
+    res.json(serializeStudentExamWindow(examWindow));
   } catch (error: any) {
     console.error('Error buscando ventana por código:', error);
     res.status(500).json({ error: 'Error interno del servidor' });
@@ -405,41 +456,13 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
 
     const examWindows = await prisma.examWindow.findMany({
       where: whereClause,
-      omit: { codigoParte: true, sebQuitPassword: true, sebSettingsPassword: true },
-      include: {
-        exam: {
-          select: {
-            id: true,
-            titulo: true,
-            profesor: {
-              select: { nombre: true }
-            }
-          }
-        },
-        inscripciones: {
-          where: { cancelledAt: null }, // Solo inscripciones activas
-          select: { id: true, userId: true }
-        }
-      },
+      select: studentExamWindowSelect(req.user!.userId),
       orderBy: {
         fechaInicio: 'asc'
       }
     });
 
-    // 🔍 DEBUG: Calcular cupos disponibles
-    const examWindowsWithInfo = examWindows.map(window => {
-      const inscripcionesActivas = window.inscripciones.length;
-      const cupoDisponible = window.cupoMaximo - inscripcionesActivas;
-      const yaInscrito = window.inscripciones.some(ins => ins.userId === req.user!.userId);
-
-      return {
-        ...window,
-        cupoDisponible,
-        yaInscrito
-      };
-    });
-
-    res.json(examWindowsWithInfo);
+    res.json(examWindows.map(serializeStudentExamWindow));
   } catch (error: any) {
     console.error('❌ Error obteniendo ventanas disponibles:', error);
     res.status(500).json({ error: 'Error interno del servidor' });

@@ -2,6 +2,50 @@ import { type PrismaClient } from "@prisma/client";
 import { Router } from "express";
 import { authenticateToken, requireRole } from "../middleware/auth.ts";
 
+const studentInscriptionResponse = (inscription: {
+  id: number;
+  userId: number;
+  examWindowId: number;
+  inscribedAt: Date;
+  cancelledAt: Date | null;
+  examWindow: {
+    id: number;
+    examId: number;
+    nombre: string;
+    fechaInicio: Date | null;
+    duracion: number | null;
+    modalidad: string;
+    cupoMaximo: number;
+    notas: string | null;
+    estado: string;
+    activa: boolean;
+    sinTiempo: boolean;
+    usaSEB: boolean;
+    notasPublicadas: boolean;
+  };
+}) => ({
+  id: inscription.id,
+  userId: inscription.userId,
+  examWindowId: inscription.examWindowId,
+  inscribedAt: inscription.inscribedAt,
+  cancelledAt: inscription.cancelledAt,
+  examWindow: {
+    id: inscription.examWindow.id,
+    examId: inscription.examWindow.examId,
+    nombre: inscription.examWindow.nombre,
+    fechaInicio: inscription.examWindow.fechaInicio,
+    duracion: inscription.examWindow.duracion,
+    modalidad: inscription.examWindow.modalidad,
+    cupoMaximo: inscription.examWindow.cupoMaximo,
+    notas: inscription.examWindow.notas,
+    estado: inscription.examWindow.estado,
+    activa: inscription.examWindow.activa,
+    sinTiempo: inscription.examWindow.sinTiempo,
+    usaSEB: inscription.examWindow.usaSEB,
+    notasPublicadas: inscription.examWindow.notasPublicadas,
+  },
+});
+
 const InscriptionRoute = (prisma: PrismaClient) => {
   const router = Router();
 
@@ -14,9 +58,17 @@ const InscriptionRoute = (prisma: PrismaClient) => {
       // Verificar que la ventana existe y está disponible
       const examWindow = await prisma.examWindow.findUnique({
         where: { id: examWindowId },
-        include: {
+        select: {
+          id: true,
+          examId: true,
+          activa: true,
+          estado: true,
+          sinTiempo: true,
+          fechaInicio: true,
+          cupoMaximo: true,
           inscripciones: {
-            where: { cancelledAt: null } // solo inscripciones activas
+            where: { cancelledAt: null },
+            select: { id: true }
           }
         }
       });
@@ -86,14 +138,31 @@ const InscriptionRoute = (prisma: PrismaClient) => {
             cancelledAt: null,
             inscribedAt: new Date()
           },
-          include: {
+          select: {
+            id: true,
+            userId: true,
+            examWindowId: true,
+            inscribedAt: true,
+            cancelledAt: true,
             examWindow: {
-              omit: { codigoParte: true, sebQuitPassword: true, sebSettingsPassword: true },
-              include: {
-                exam: {
-                  select: { titulo: true, profesorId: true }
-                },
-                inscripciones: { where: { cancelledAt: null } }
+              select: {
+                id: true,
+                examId: true,
+                nombre: true,
+                fechaInicio: true,
+                duracion: true,
+                modalidad: true,
+                cupoMaximo: true,
+                notas: true,
+                estado: true,
+                activa: true,
+                sinTiempo: true,
+                usaSEB: true,
+                notasPublicadas: true,
+                inscripciones: {
+                  where: { cancelledAt: null },
+                  select: { id: true }
+                }
               }
             }
           }
@@ -111,7 +180,7 @@ const InscriptionRoute = (prisma: PrismaClient) => {
           // Notificación Socket.IO eliminada - cambio se reflejará al refrescar
         }
 
-        return res.status(201).json(reactivatedInscription);
+        return res.status(201).json(studentInscriptionResponse(reactivatedInscription));
       }
 
       // Crear nueva inscripción
@@ -120,14 +189,31 @@ const InscriptionRoute = (prisma: PrismaClient) => {
           userId,
           examWindowId
         },
-        include: {
+        select: {
+          id: true,
+          userId: true,
+          examWindowId: true,
+          inscribedAt: true,
+          cancelledAt: true,
           examWindow: {
-            omit: { codigoParte: true, sebQuitPassword: true, sebSettingsPassword: true },
-            include: {
-              exam: {
-                select: { titulo: true, profesorId: true }
-              },
-              inscripciones: { where: { cancelledAt: null } }
+            select: {
+              id: true,
+              examId: true,
+              nombre: true,
+              fechaInicio: true,
+              duracion: true,
+              modalidad: true,
+              cupoMaximo: true,
+              notas: true,
+              estado: true,
+              activa: true,
+              sinTiempo: true,
+              usaSEB: true,
+              notasPublicadas: true,
+              inscripciones: {
+                where: { cancelledAt: null },
+                select: { id: true }
+              }
             }
           }
         }
@@ -147,7 +233,7 @@ const InscriptionRoute = (prisma: PrismaClient) => {
         // Notificación Socket.IO eliminada - cambio se reflejará al refrescar
       }
 
-      res.status(201).json(inscription);
+      res.status(201).json(studentInscriptionResponse(inscription));
     } catch (error: any) {
       console.error('Error en inscripción:', error);
       res.status(500).json({ error: 'Error interno del servidor' });
@@ -162,10 +248,26 @@ const InscriptionRoute = (prisma: PrismaClient) => {
           userId: req.user!.userId,
           cancelledAt: null
         },
-        include: {
+        select: {
+          id: true,
+          inscribedAt: true,
+          cancelledAt: true,
+          examWindowId: true,
           examWindow: {
-            omit: { codigoParte: true, sebQuitPassword: true, sebSettingsPassword: true },
-            include: {
+            select: {
+              id: true,
+              examId: true,
+              nombre: true,
+              fechaInicio: true,
+              duracion: true,
+              modalidad: true,
+              cupoMaximo: true,
+              notas: true,
+              estado: true,
+              activa: true,
+              sinTiempo: true,
+              usaSEB: true,
+              notasPublicadas: true,
               exam: {
                 select: { 
                   id: true, 

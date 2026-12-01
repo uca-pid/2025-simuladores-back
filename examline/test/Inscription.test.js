@@ -48,6 +48,10 @@ describe('InscriptionRoute tests', () => {
       fechaInicio: new Date(Date.now() + 3600000), // dentro de 1h
       cupoMaximo: 10,
       inscripciones: [],
+      moodleUrl: 'https://moodle.example.test',
+      moodleToken: 'secret-moodle-token',
+      sebQuitPassword: 'secret-quit-password',
+      sebSettingsPassword: 'secret-settings-password',
     };
     prismaMock.examWindow.findUnique.mockResolvedValue(fakeWindow);
     prismaMock.inscription.findFirst.mockResolvedValue(null);
@@ -66,6 +70,10 @@ describe('InscriptionRoute tests', () => {
 
     expect(res.statusCode).toBe(201);
     expect(res.body.userId).toBe(1);
+    expect(res.body.examWindow).not.toHaveProperty('moodleToken');
+    expect(res.body.examWindow).not.toHaveProperty('sebQuitPassword');
+    expect(res.body.examWindow).not.toHaveProperty('sebSettingsPassword');
+    expect(res.body.examWindow).not.toHaveProperty('inscripciones');
     expect(prismaMock.inscription.create).toHaveBeenCalled();
   });
 
@@ -105,6 +113,11 @@ describe('InscriptionRoute tests', () => {
 
     expect(res.statusCode).toBe(200);
     expect(Array.isArray(res.body)).toBe(true);
+    const select = prismaMock.inscription.findMany.mock.calls[0][0].select;
+    expect(select.examWindow.select).not.toHaveProperty('moodleToken');
+    expect(select.examWindow.select).not.toHaveProperty('sebQuitPassword');
+    expect(select.examWindow.select).not.toHaveProperty('sebSettingsPassword');
+    expect(select.examWindow.select).not.toHaveProperty('inscripciones');
   });
 
   // ================= DELETE /:id =================
