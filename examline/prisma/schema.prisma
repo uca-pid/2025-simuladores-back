@@ -120,6 +120,7 @@ model ExamPart {
   cantidadPreguntas      Int? // subconjunto aleatorio sin distribución por dificultad
   exam                   Exam       @relation(fields: [examId], references: [id])
   preguntas              Pregunta[]
+  archivos               ExamFile[]
 
   @@unique([examId, orden])
 }
@@ -273,6 +274,7 @@ model ExamAttempt {
   ordenPreguntas        Json? // Array de IDs de preguntas en el orden randomizado para este intento
   codigoProgramacion    String? // código del estudiante para exámenes de programación
   puntaje               Float?
+  puntajesPartes        Json? // puntaje de cada parte cerrada: { "<índice de parte>": número | null (sin nota automática) }
   testResults           Json? // resultados detallados de los test cases ejecutados
   estado                String                @default("en_progreso")
   calificacionManual    Float? // calificación asignada manualmente por el profesor
@@ -288,6 +290,7 @@ model ExamAttempt {
   user                  User                  @relation(fields: [userId], references: [id])
   respuestas            RespuestaEstudiante[] // Respuestas del estudiante a cada pregunta
   extensionesTiempo     ExamTimeExtension[]
+  archivos              ExamFile[] // código del alumno de cada parte de programación
 
   @@unique([userId, examId, examWindowId])
   @@index([examId])
@@ -317,13 +320,21 @@ model ExamFile {
   userId    Int
   filename  String
   content   String?
-  version   String   @default("manual") // "manual" | "submission" - tipo de guardado
+  version   String   @default("manual") // "manual" | "submission" | "reference_solution" - tipo de guardado
+  // Intento y parte a los que pertenece el archivo del alumno. Son null en la
+  // solución de referencia del profesor y en archivos de antes de separarlos.
+  attemptId Int?
+  partId    Int?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   exam      Exam     @relation(fields: [examId], references: [id])
   user      User     @relation(fields: [userId], references: [id])
+  attempt   ExamAttempt? @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  // SetNull: al editar el examen se recrean las partes y no hay que perder el código del alumno
+  part      ExamPart?    @relation(fields: [partId], references: [id], onDelete: SetNull)
 
-  @@unique([examId, userId, filename, version])
+  @@unique([attemptId, partId, filename, version])
+  @@index([examId, userId, version])
 }
 
 model QuestionBank {

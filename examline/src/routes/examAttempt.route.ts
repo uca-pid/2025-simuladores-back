@@ -7,8 +7,6 @@ import { validateSEBRequest } from "../services/sebRequest.service.ts";
 import {
   validateAttemptStart,
   findOrCreateAttempt,
-  prepareProgrammingFinishData,
-  prepareMultipleChoiceFinishData,
   getExamFilesForResults,
   getExamFilesForProfessorView,
   advancePart,
@@ -16,6 +14,7 @@ import {
   saveDraftAnswers,
   getAttemptStatus,
   validateActiveAttemptEnrollment,
+  finalizarSiVencido,
 } from "../services/examAttempt.service.ts";
 
 const ALLOWED_ANSWER_FILE_TYPES: Record<string, string> = {
@@ -205,55 +204,42 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
 
   // POST /exam-attempts/start - Iniciar un intento de examen (students only)
   router.post("/start", authenticateToken, requireRole(['student']), async (req, res) => {
-    const { examId, examWindowId } = req.body;
-    const parsedExamId = Number(examId);
-    const hasExamWindowId = examWindowId !== undefined && examWindowId !== null && examWindowId !== "";
-    const parsedExamWindowId = hasExamWindowId ? Number(examWindowId) : null;
+    const parsedExamId = Number(req.body.examId);
+    const parsedExamWindowId = Number(req.body.examWindowId);
     const userId = req.user!.userId;
 
-    if (!Number.isInteger(parsedExamId) || parsedExamId < 1) {
+    // Un intento siempre se rinde dentro de una ventana: sin ella no hay forma de
+    // validar inscripción, horario ni estado, y el alumno podría abrir cualquier examen.
+    if (!Number.isInteger(parsedExamId) || parsedExamId <= 0) {
       return res.status(400).json({ error: "ID de examen inválido" });
     }
-    if (hasExamWindowId && (typeof parsedExamWindowId !== "number" || !Number.isInteger(parsedExamWindowId) || parsedExamWindowId < 1)) {
-      return res.status(400).json({ error: "ID de ventana inválido" });
+    if (!Number.isInteger(parsedExamWindowId) || parsedExamWindowId <= 0) {
+      return res.status(400).json({ error: "Se requiere la ventana de examen para iniciar el intento" });
     }
 
     try {
-      // Verificar que el estudiante esté inscrito y habilitado
-      if (parsedExamWindowId !== null) {
-        const validationError = await validateAttemptStart(prisma, userId, parsedExamWindowId);
-        if (validationError) {
-          return res.status(validationError.status).json({ error: validationError.error });
-        }
+      // Verificar que el estudiante esté inscrito y habilitado en una ventana de ese examen
+      const validationError = await validateAttemptStart(prisma, userId, parsedExamWindowId, parsedExamId);
+      if (validationError) {
+        return res.status(validationError.status).json({ error: validationError.error });
+      }
 
-        const examWindow = await prisma.examWindow.findUnique({
-          where: { id: parsedExamWindowId },
-          include: { exam: { select: { usaSEB: true } } }
-        });
-        if (!examWindow) {
-          return res.status(404).json({ error: "Ventana de examen no encontrada" });
-        }
-        if (examWindow.examId !== parsedExamId) {
-          return res.status(403).json({ error: "La ventana no corresponde a este examen" });
-        }
+      const examWindow = await prisma.examWindow.findUnique({
+        where: { id: parsedExamWindowId },
+        include: { exam: { select: { usaSEB: true } } }
+      });
+      if (!examWindow) {
+        return res.status(404).json({ error: "Ventana de examen no encontrada" });
+      }
 
-        const sebError = examWindow.usaSEB || examWindow.exam.usaSEB
-          ? await validateSEBRequest(prisma, req, parsedExamId, parsedExamWindowId)
-          : null;
-        if (sebError) {
-          if (process.env.NODE_ENV !== "production") {
-            console.warn(`[SEB attempt start] rejected: ${sebError}; exchange=${Boolean(req.user?.sebExchangeCodeId)}; configKeyHash=${Boolean(req.get("X-SafeExamBrowser-ConfigKeyHash"))}`)
-          }
-          return res.status(403).json({ error: sebError });
+      const sebError = examWindow.usaSEB || examWindow.exam.usaSEB
+        ? await validateSEBRequest(prisma, req, parsedExamId, parsedExamWindowId)
+        : null;
+      if (sebError) {
+        if (process.env.NODE_ENV !== "production") {
+          console.warn(`[SEB attempt start] rejected: ${sebError}; exchange=${Boolean(req.user?.sebExchangeCodeId)}; configKeyHash=${Boolean(req.get("X-SafeExamBrowser-ConfigKeyHash"))}`)
         }
-      } else {
-        const exam = await prisma.exam.findUnique({
-          where: { id: parsedExamId },
-          select: { usaSEB: true }
-        });
-        if (exam?.usaSEB) {
-          return res.status(403).json({ error: "Este examen debe iniciarse desde su ventana con Safe Exam Browser" });
-        }
+        return res.status(403).json({ error: sebError });
       }
 
       const attempt = await findOrCreateAttempt(prisma, userId, parsedExamId, parsedExamWindowId);
@@ -269,136 +255,10 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
     }
   });
 
-  // PUT /exam-attempts/:attemptId/save-code - Guardar código de programación
-  router.put("/:attemptId/save-code", authenticateToken, requireRole(['student']), requireSEBForAttempt, async (req, res) => {
-    const attemptId = parseInt(req.params.attemptId);
-    const userId = req.user!.userId;
-    const { codigoProgramacion } = req.body;
-
-    if (isNaN(attemptId)) {
-      return res.status(400).json({ error: "ID de intento inválido" });
-    }
-
-    try {
-      // Verificar que el intento pertenece al usuario
-      const attempt = await prisma.examAttempt.findUnique({
-        where: { id: attemptId },
-        include: { exam: { include: { partes: true } } }
-      });
-
-      if (!attempt) {
-        return res.status(404).json({ error: "Intento no encontrado" });
-      }
-
-      if (attempt.userId !== userId) {
-        return res.status(403).json({ error: "No autorizado" });
-      }
-
-      if (attempt.estado !== "en_progreso") {
-        return res.status(400).json({ error: "El intento ya fue finalizado" });
-      }
-
-      // Verificar que el examen tiene al menos una parte de programación
-      if (!attempt.exam.partes.some(p => p.tipo === 'programming')) {
-        return res.status(400).json({ error: "Esta ruta es solo para exámenes de programación" });
-      }
-
-      // Guardar código
-      const updatedAttempt = await prisma.examAttempt.update({
-        where: { id: attemptId },
-        data: {
-          codigoProgramacion: codigoProgramacion
-        }
-      });
-
-      res.json({
-        message: "Código guardado exitosamente",
-        attempt: redactStudentResultFields(updatedAttempt)
-      });
-    } catch (error) {
-      console.error('Error saving code:', error);
-      res.status(500).json({ error: "Error guardando código" });
-    }
-  });
-
-  // PUT /exam-attempts/:attemptId/finish - Finalizar intento
-  router.put("/:attemptId/finish", authenticateToken, requireRole(['student']), requireSEBForAttempt, async (req, res) => {
-    const attemptId = parseInt(req.params.attemptId);
-    const userId = req.user!.userId;
-    const { respuestas, codigoProgramacion } = req.body;
-
-    if (isNaN(attemptId)) {
-      return res.status(400).json({ error: "ID de intento inválido" });
-    }
-
-    try {
-      // Verificar que el intento pertenece al usuario
-      const attempt = await prisma.examAttempt.findUnique({
-        where: { id: attemptId },
-        include: { exam: { include: { partes: true } } }
-      });
-
-      if (!attempt) {
-        return res.status(404).json({ error: "Intento no encontrado" });
-      }
-
-      if (attempt.userId !== userId) {
-        return res.status(403).json({ error: "No autorizado" });
-      }
-
-      if (attempt.estado !== "en_progreso") {
-        return res.status(400).json({ error: "El intento ya fue finalizado" });
-      }
-
-      // Ruta legacy (mantenida por compatibilidad con exámenes de una sola parte,
-      // que fueron creados/migrados con una única ExamPart). Los exámenes de
-      // varias partes deben usar /advance-part y /continue-part.
-      const primeraParte = attempt.exam.partes.find(p => p.orden === 1) || attempt.exam.partes[0];
-      if (!primeraParte) {
-        return res.status(400).json({ error: "El examen no tiene partes configuradas" });
-      }
-
-      // Preparar datos de actualización
-      const updateData: any = {
-        finishedAt: new Date(),
-        estado: "finalizado"
-      };
-
-      // Agregar datos específicos según el tipo de la parte
-      if (primeraParte.tipo === 'programming') {
-        const result = await prepareProgrammingFinishData(prisma, {
-          examId: attempt.examId,
-          userId,
-          partId: primeraParte.id
-        });
-
-        if (result.error) {
-          return res.status(result.error.status).json({ error: result.error.error });
-        }
-
-        Object.assign(updateData, result.updateData);
-      } else if (primeraParte.tipo === 'multiple_choice') {
-        const mcData = await prepareMultipleChoiceFinishData(prisma, attemptId, primeraParte.id, respuestas);
-        Object.assign(updateData, mcData);
-      }
-
-      // Finalizar intento
-      const updatedAttempt = await prisma.examAttempt.update({
-        where: { id: attemptId },
-        data: updateData
-      });
-
-      res.json(redactStudentResultFields(updatedAttempt));
-    } catch (error) {
-      console.error('Error finishing exam attempt:', error);
-      res.status(500).json({ error: "Error finalizando intento de examen" });
-    }
-  });
-
   // POST /exam-attempts/:attemptId/advance-part - Cierra la parte en curso y avanza
   // (o finaliza el intento si era la última parte). El body lleva las respuestas
   // (multiple choice) de la parte en curso; para programación se usa el archivo
-  // guardado vía /exam-files (igual que el flujo legacy de finish).
+  // guardado vía /exam-files.
   router.post("/:attemptId/advance-part", authenticateToken, requireRole(['student']), requireSEBForAttempt, async (req, res) => {
     const attemptId = parseInt(req.params.attemptId);
     const userId = req.user!.userId;
@@ -633,7 +493,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
     }
 
     try {
-      const attempt = await prisma.examAttempt.findUnique({
+      const buscarIntento = () => prisma.examAttempt.findUnique({
         where: { id: attemptId },
         include: {
           exam: {
@@ -643,6 +503,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
           respuestas: true // Incluir respuestas del nuevo modelo
         }
       });
+      let attempt = await buscarIntento();
 
       if (!attempt) {
         return res.status(404).json({ error: "Intento no encontrado" });
@@ -651,6 +512,12 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       // Solo el propietario del intento puede verlo
       if (attempt.userId !== userId) {
         return res.status(403).json({ error: "No autorizado para ver este intento" });
+      }
+
+      // Respaldo del cierre automático: si la ventana venció con el intento en
+      // curso, se entrega ahora en vez de dejarlo sin corregir.
+      if (attempt.estado === "en_progreso" && await finalizarSiVencido(prisma, attemptId)) {
+        attempt = (await buscarIntento())!;
       }
 
       // Solo intentos finalizados pueden mostrar resultados
@@ -671,7 +538,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       // Si alguna parte es de programación, incluir archivos guardados
       let examFiles: any[] = [];
       if (attempt.exam.partes.some(p => p.tipo === 'programming')) {
-        examFiles = await getExamFilesForResults(prisma, attempt.examId, userId);
+        examFiles = await getExamFilesForResults(prisma, attempt.examId, userId, attempt.id);
       }
 
       // Agregar archivos al resultado
@@ -843,7 +710,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       let submissionFiles: any[] = [];
 
       if (attempt.exam.partes.some(p => p.tipo === 'programming')) {
-        const files = await getExamFilesForProfessorView(prisma, attempt.examId, attempt.userId);
+        const files = await getExamFilesForProfessorView(prisma, attempt.examId, attempt.userId, attempt.id);
         manualFiles = files.manualFiles;
         submissionFiles = files.submissionFiles;
       }

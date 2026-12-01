@@ -163,7 +163,7 @@ describe("User routes", () => {
       nombre: "Alumno",
     });
     prismaMock.user.findUnique
-      .mockResolvedValueOnce({ id: 5, resetTokenExpiry: new Date(Date.now() + 60_000) })
+      .mockResolvedValueOnce({ id: 5, email: "alumno@example.org", resetTokenExpiry: new Date(Date.now() + 60_000) })
       .mockResolvedValueOnce(null);
 
     const recoveryResponse = await request(app)
@@ -173,10 +173,10 @@ describe("User routes", () => {
     const resetTokenHash = crypto.createHash("sha256").update(resetToken).digest("hex");
     const resetResponse = await request(app)
       .post(`/users/reset-password/${resetToken}`)
-      .send({ password: "NewPassword1!" });
+      .send({ password: "NewPassword1!", email: "alumno@example.org" });
     const reusedTokenResponse = await request(app)
       .post(`/users/reset-password/${resetToken}`)
-      .send({ password: "NewPassword1!" });
+      .send({ password: "NewPassword1!", email: "alumno@example.org" });
 
     expect(recoveryResponse.statusCode).toBe(200);
     expect(prismaMock.user.update.mock.calls[0][0].data.resetToken).toMatch(/^[a-f0-9]{64}$/);

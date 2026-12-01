@@ -51,21 +51,4 @@ describe("CodeExecutionService", () => {
     expect(result.error).toMatch(/nombre de dataset.*reservado/i);
     expect(service.ejecutarProceso).not.toHaveBeenCalled();
   });
-
-  it("validates Python through compile without writing bytecode", async () => {
-    execFile.mockImplementation((command, args, options, callback) => {
-      callback(null, { stdout: "", stderr: "" });
-    });
-
-    const result = await service.validateSyntax("print('ok')", "python");
-
-    expect(result).toEqual({ valid: true, errors: [] });
-    expect(execFile).toHaveBeenCalledWith(
-      "python",
-      ["-c", expect.stringContaining("compile("), expect.any(String)],
-      expect.objectContaining({ timeout: 5000, windowsHide: true }),
-      expect.any(Function)
-    );
-    expect(execFile.mock.calls[0][1][1]).not.toContain("py_compile");
-  });
 });

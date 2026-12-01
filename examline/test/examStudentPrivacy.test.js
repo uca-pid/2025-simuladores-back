@@ -79,8 +79,9 @@ describe("student exam question privacy", () => {
     const result = await getExamById(prisma, 42, 9, "student", 7);
     const questions = result.exam.partes[0].preguntas;
 
-    expect(questions[0]).not.toHaveProperty("opciones");
-    expect(questions[1]).not.toHaveProperty("opciones");
+    // short_answer y numeric: las respuestas aceptadas no se mandan (opciones vacías)
+    expect(questions[0].opciones ?? []).toEqual([]);
+    expect(questions[1].opciones ?? []).toEqual([]);
     expect(questions[2]).toHaveProperty("opciones");
     expect(questions[2]).not.toHaveProperty("correcta");
     expect(result.exam.partes[0]).not.toHaveProperty("solucionReferencia");

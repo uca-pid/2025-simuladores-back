@@ -29,6 +29,9 @@ const prisma = {
   exam: {
     findUnique: jest.fn(),
   },
+  examWindow: {
+    findUnique: jest.fn(),
+  },
   examAttempt: {
     findUnique: jest.fn(),
     update: jest.fn(),
@@ -55,6 +58,8 @@ describe("student attempt score privacy", () => {
 
   it("does not return an existing score when starting or resuming an attempt", async () => {
     prisma.exam.findUnique.mockResolvedValue({ usaSEB: false });
+    attemptService.validateAttemptStart.mockResolvedValue(null);
+    prisma.examWindow.findUnique.mockResolvedValue({ id: 9, examId: 42, usaSEB: false, exam: { usaSEB: false } });
     attemptService.findOrCreateAttempt.mockResolvedValue({
       id: 8,
       estado: "finalizado",
@@ -64,41 +69,11 @@ describe("student attempt score privacy", () => {
 
     const response = await request(app)
       .post("/exam-attempts/start")
-      .send({ examId: 42 });
+      .send({ examId: 42, examWindowId: 9 });
 
     expect(response.statusCode).toBe(200);
     expect(response.body).not.toHaveProperty("puntaje");
     expect(response.body).not.toHaveProperty("testResults");
-  });
-
-  it("does not return scores or hidden test results when finishing an attempt", async () => {
-    prisma.examAttempt.findUnique
-      .mockResolvedValueOnce(nonSEBAttempt)
-      .mockResolvedValueOnce({
-        ...nonSEBAttempt,
-        estado: "en_progreso",
-        exam: { partes: [{ id: 1, orden: 1, tipo: "multiple_choice" }] },
-      });
-    attemptService.prepareMultipleChoiceFinishData.mockResolvedValue({
-      puntaje: 100,
-      testResults: [{ passed: true }],
-    });
-    prisma.examAttempt.update.mockResolvedValue({
-      id: 8,
-      estado: "finalizado",
-      puntaje: 100,
-      testResults: [{ passed: true }],
-      calificacionManual: null,
-    });
-
-    const response = await request(app)
-      .put("/exam-attempts/8/finish")
-      .send({ respuestas: {} });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.body).not.toHaveProperty("puntaje");
-    expect(response.body).not.toHaveProperty("testResults");
-    expect(response.body).not.toHaveProperty("calificacionManual");
   });
 
   it("does not return scores or hidden test results when advancing a part", async () => {

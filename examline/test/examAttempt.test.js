@@ -18,6 +18,7 @@ const prismaMock = {
     findFirst: jest.fn(),
     create: jest.fn(),
     update: jest.fn(),
+    updateMany: jest.fn(),
     findMany: jest.fn(),
   },
   exam: {
@@ -49,9 +50,11 @@ jest.mock("../src/middleware/auth.ts", () => ({
 
 // Mock CodeExecutionService
 jest.mock("../src/services/codeExecution.service.ts", () => {
-  return jest.fn().mockImplementation(() => ({
+  const CodeExecutionService = jest.fn().mockImplementation(() => ({
     executeCode: jest.fn().mockResolvedValue({ output: "", exitCode: 0 }),
   }));
+  // ejecucionDisponible (ticket #44): en los tests la ejecución está disponible
+  return Object.assign(CodeExecutionService, { ejecucionDisponible: () => true });
 });
 
 const app = express();
@@ -67,7 +70,7 @@ describe("ExamAttemptRoute", () => {
   describe("POST /exam-attempts/start", () => {
     it("should reject starting an SEB window without a valid SEB session", async () => {
       prismaMock.inscription.findUnique.mockResolvedValue({
-        examWindow: { activa: true, estado: "programada", sinTiempo: true },
+        examWindow: { examId: 1, activa: true, estado: "programada", sinTiempo: true },
       });
       prismaMock.examWindow.findUnique.mockResolvedValue({
         id: 1,
@@ -87,7 +90,7 @@ describe("ExamAttemptRoute", () => {
 
     it("should create a new attempt if none exists", async () => {
       prismaMock.inscription.findUnique.mockResolvedValue({
-        examWindow: { activa: true, estado: "programada", sinTiempo: true },
+        examWindow: { examId: 1, activa: true, estado: "programada", sinTiempo: true },
       });
       prismaMock.examWindow.findUnique.mockResolvedValue({
         id: 1,
@@ -109,7 +112,7 @@ describe("ExamAttemptRoute", () => {
 
     it("should return existing attempt if already exists", async () => {
       prismaMock.inscription.findUnique.mockResolvedValue({
-        examWindow: { activa: true, estado: "programada", sinTiempo: true },
+        examWindow: { examId: 1, activa: true, estado: "programada", sinTiempo: true },
       });
       prismaMock.examWindow.findUnique.mockResolvedValue({
         id: 1,
@@ -151,27 +154,6 @@ describe("ExamAttemptRoute", () => {
 
       expect(res.statusCode).toBe(403);
       expect(res.body).toHaveProperty("error");
-    });
-
-    it("should reject starting an attempt when its window belongs to another exam", async () => {
-      prismaMock.inscription.findUnique.mockResolvedValue({
-        cancelledAt: null,
-        examWindow: { activa: true, estado: "programada", sinTiempo: true },
-      });
-      prismaMock.examWindow.findUnique.mockResolvedValue({
-        id: 2,
-        examId: 99,
-        usaSEB: false,
-        exam: { usaSEB: false },
-      });
-
-      const res = await request(app)
-        .post("/exam-attempts/start")
-        .send({ examId: 1, examWindowId: 2 });
-
-      expect(res.statusCode).toBe(403);
-      expect(res.body.error).toMatch(/no corresponde/);
-      expect(prismaMock.examAttempt.create).not.toHaveBeenCalled();
     });
 
     it("should reject malformed exam and window IDs before querying Prisma", async () => {
@@ -239,6 +221,28 @@ describe("ExamAttemptRoute", () => {
       expect(res.statusCode).toBe(403);
       expect(res.body.error).toMatch(/No estás inscrito/);
       expect(prismaMock.examAttempt.update).not.toHaveBeenCalled();
+    });
+
+    it("should return 400 and not create an attempt without examWindowId", async () => {
+      const res = await request(app)
+        .post("/exam-attempts/start")
+        .send({ examId: 1 });
+
+      expect(res.statusCode).toBe(400);
+      expect(prismaMock.examAttempt.create).not.toHaveBeenCalled();
+    });
+
+    it("should return 403 if the window belongs to another exam", async () => {
+      prismaMock.inscription.findUnique.mockResolvedValue({
+        examWindow: { examId: 2, activa: true, estado: "programada", sinTiempo: true },
+      });
+
+      const res = await request(app)
+        .post("/exam-attempts/start")
+        .send({ examId: 1, examWindowId: 1 });
+
+      expect(res.statusCode).toBe(403);
+      expect(prismaMock.examAttempt.create).not.toHaveBeenCalled();
     });
   });
 
@@ -393,32 +397,15 @@ describe("ExamAttemptRoute", () => {
     });
   });
 
-  describe("PUT /exam-attempts/:attemptId/save-code", () => {
-    it("should save code for programming exam", async () => {
-      prismaMock.examAttempt.findUnique.mockResolvedValue({
-        id: 1,
-        userId: 1,
-        estado: "en_progreso",
-        exam: { partes: [{ tipo: "programming" }] },
-      });
-      prismaMock.examAttempt.update.mockResolvedValue({ id: 1, codigoProgramacion: "print('ok')" });
-
-      const res = await request(app)
-        .put("/exam-attempts/1/save-code")
-        .send({ codigoProgramacion: "print('ok')" });
-
-      expect(res.statusCode).toBe(200);
-      expect(res.body).toHaveProperty("message", "Código guardado exitosamente");
-    });
-
-    it("should return 404 if attempt not found", async () => {
-      prismaMock.examAttempt.findUnique.mockResolvedValue(null);
-
-      const res = await request(app)
-        .put("/exam-attempts/999/save-code")
-        .send({ codigoProgramacion: "print('ok')" });
+  describe("endpoints legacy eliminados", () => {
+    it.each([
+      ["/exam-attempts/1/finish"],
+      ["/exam-attempts/1/save-code"],
+    ])("PUT %s ya no existe", async (ruta) => {
+      const res = await request(app).put(ruta).send({ respuestas: {}, codigoProgramacion: "x" });
 
       expect(res.statusCode).toBe(404);
+      expect(prismaMock.examAttempt.update).not.toHaveBeenCalled();
     });
   });
 
@@ -561,4 +548,252 @@ describe("ExamAttemptRoute", () => {
     const query = prismaMock.examAttempt.findMany.mock.calls[0][0];
     expect(query.select).not.toHaveProperty("puntaje");
   });
+
+  describe("GET /exam-attempts/:attemptId/status (ventana vencida)", () => {
+    const intentoEnCurso = (examWindow) => ({
+      id: 5, userId: 1, examId: 1, estado: "en_progreso", partStatus: "en_curso",
+      currentPartIndex: 0, puntaje: null, examWindow,
+      exam: { partes: [], _count: { partes: 1 } },
+    });
+
+    it("finaliza el intento si la ventana ya fue finalizada", async () => {
+      const ventana = { id: 7, estado: "finalizada", activa: true, sinTiempo: true };
+      prismaMock.examAttempt.findUnique
+        .mockResolvedValueOnce({ userId: 1, examId: 1, examWindowId: null, exam: { usaSEB: false }, examWindow: null }) // requireSEBForAttempt
+        .mockResolvedValueOnce(intentoEnCurso(ventana)) // getAttemptStatus
+        .mockResolvedValueOnce(intentoEnCurso(ventana)) // finalizarSiVencido
+        .mockResolvedValueOnce(intentoEnCurso(ventana)) // forceFinishAttempt
+        .mockResolvedValueOnce({ ...intentoEnCurso(ventana), estado: "finalizado" }); // relectura
+      prismaMock.examAttempt.updateMany.mockResolvedValue({ count: 1 });
+
+      const res = await request(app).get("/exam-attempts/5/status");
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.estado).toBe("finalizado");
+      expect(prismaMock.examAttempt.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 5, estado: "en_progreso" } })
+      );
+    });
+
+    it("no toca el intento si la ventana sigue abierta", async () => {
+      const ventana = { id: 7, estado: "en_curso", activa: true, sinTiempo: true };
+      prismaMock.examAttempt.findUnique.mockResolvedValue(intentoEnCurso(ventana));
+
+      const res = await request(app).get("/exam-attempts/5/status");
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.estado).toBe("en_progreso");
+      expect(prismaMock.examAttempt.updateMany).not.toHaveBeenCalled();
+      expect(res.body.finAt).toBeNull(); // ventana sin tiempo
+    });
+
+    it("devuelve finAt con los minutos extra del alumno", async () => {
+      const inicio = new Date(Date.now() - 10 * 60 * 1000);
+      const ventana = { id: 7, estado: "en_curso", activa: true, sinTiempo: false, fechaInicio: inicio, duracion: 60 };
+      prismaMock.examAttempt.findUnique.mockResolvedValue(intentoEnCurso(ventana));
+      prismaMock.examTimeExtension = {
+        findMany: jest.fn().mockResolvedValue([{ attemptId: 5, minutos: 15 }]),
+      };
+
+      const res = await request(app).get("/exam-attempts/5/status");
+
+      expect(res.statusCode).toBe(200);
+      expect(new Date(res.body.finAt).getTime()).toBe(inicio.getTime() + 75 * 60 * 1000);
+      expect(res.body).toHaveProperty("serverNow");
+    });
+  });
 });
+
+describe("updateWindowStatuses", () => {
+  it("al vencer la ventana finaliza los intentos que quedaron en curso", async () => {
+    const { updateWindowStatuses } = await import("../src/services/examWindow.service.ts");
+    const haceUnaHora = new Date(Date.now() - 60 * 60 * 1000);
+    const prisma = {
+      examWindow: {
+        findMany: jest.fn().mockResolvedValue([{
+          id: 7, estado: "en_curso", sinTiempo: false, fechaInicio: haceUnaHora, duracion: 30,
+          exam: { id: 1, titulo: "Parcial", profesorId: 2 }, extensionesTiempo: [],
+        }]),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      examAttempt: {
+        findMany: jest.fn().mockResolvedValue([{ id: 5 }]),
+        findUnique: jest.fn().mockResolvedValue({
+          id: 5, userId: 1, examId: 1, estado: "en_progreso", partStatus: "en_curso",
+          currentPartIndex: 0, puntaje: null, exam: { partes: [] },
+        }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+
+    await updateWindowStatuses(prisma);
+    // La finalización corre en segundo plano: esperar a que termine
+    for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve));
+
+    expect(prisma.examWindow.update).toHaveBeenCalledWith({ where: { id: 7 }, data: { estado: "finalizada" } });
+    expect(prisma.examAttempt.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { examWindowId: 7, estado: "en_progreso" } })
+    );
+    expect(prisma.examAttempt.updateMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 5, estado: "en_progreso" }, data: expect.objectContaining({ estado: "finalizado" }) })
+    );
+  });
+});
+
+describe("nota final con varias partes", () => {
+  it("calcularPuntajeFinal promedia todas las partes", async () => {
+    const { calcularPuntajeFinal } = await import("../src/services/examAttempt.service.ts");
+
+    expect(calcularPuntajeFinal({ 0: 100, 1: 0, 2: 0 }, 3)).toBeCloseTo(33.33, 2);
+    expect(calcularPuntajeFinal({ 0: 0, 1: 0, 2: 100 }, 3)).toBeCloseTo(33.33, 2);
+    // Parte que nunca abrió cuenta 0
+    expect(calcularPuntajeFinal({ 0: 90 }, 3)).toBe(30);
+    // Parte cerrada sin nota automática (solo preguntas de corrección manual) no entra
+    expect(calcularPuntajeFinal({ 0: 80, 1: null }, 2)).toBe(80);
+    expect(calcularPuntajeFinal({ 0: null }, 1)).toBeUndefined();
+  });
+
+  it("advancePart en la última de 3 partes (100/0/0) deja 33,3", async () => {
+    const { advancePart } = await import("../src/services/examAttempt.service.ts");
+    const pregunta = { id: 30, tipo: "short_answer", opciones: ["Paris"], correcta: null, puntos: 1 };
+    const partes = [
+      { id: 10, tipo: "multiple_choice", orden: 1, preguntas: [] },
+      { id: 11, tipo: "multiple_choice", orden: 2, preguntas: [] },
+      { id: 12, tipo: "multiple_choice", orden: 3, preguntas: [pregunta] },
+    ];
+    const prisma = {
+      examAttempt: {
+        findUnique: jest.fn()
+          .mockResolvedValueOnce({
+            id: 5, userId: 1, examId: 1, estado: "en_progreso", partStatus: "en_curso",
+            currentPartIndex: 2, puntaje: 0, puntajesPartes: { 0: 100, 1: 0 },
+            examWindow: null, exam: { partes },
+          })
+          .mockResolvedValueOnce({ id: 5, userId: 1, examId: 1, ordenPreguntas: null }),
+        update: jest.fn(({ data }) => Promise.resolve({ id: 5, ...data })),
+      },
+      examPart: { findUnique: jest.fn().mockResolvedValue(partes[2]) },
+      respuestaEstudiante: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    };
+
+    const result = await advancePart(prisma, 5, 1, { respuestas: { 30: "Londres" } });
+
+    expect(result.error).toBeUndefined();
+    expect(result.attempt.estado).toBe("finalizado");
+    expect(result.attempt.puntaje).toBeCloseTo(33.33, 2);
+    expect(result.attempt.puntajesPartes).toEqual({ 0: 100, 1: 0, 2: 0 });
+  });
+
+  it("el cierre forzado también promedia todas las partes", async () => {
+    const { finalizarIntentosEnCurso } = await import("../src/services/examAttempt.service.ts");
+    const prisma = {
+      examAttempt: {
+        findMany: jest.fn().mockResolvedValue([{ id: 5 }]),
+        // Cerró la parte 2 de 3 y estaba esperando continuar
+        findUnique: jest.fn().mockResolvedValue({
+          id: 5, userId: 1, examId: 1, estado: "en_progreso", partStatus: "esperando_continuar",
+          currentPartIndex: 1, puntaje: 0, puntajesPartes: { 0: 100, 1: 0 },
+          exam: { partes: [{ id: 10, tipo: "multiple_choice" }, { id: 11, tipo: "multiple_choice" }, { id: 12, tipo: "multiple_choice" }] },
+        }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
+    };
+
+    await finalizarIntentosEnCurso(prisma, 7);
+
+    const { data } = prisma.examAttempt.updateMany.mock.calls[0][0];
+    expect(data.puntaje).toBeCloseTo(33.33, 2);
+  });
+});
+
+describe("advancePart con pool sorteado", () => {
+  it("avanza respondiendo solo las preguntas que le tocaron", async () => {
+    const { advancePart } = await import("../src/services/examAttempt.service.ts");
+    const preguntas = [1, 2, 3, 4, 5].map(id => ({ id, tipo: "essay", opciones: [], correcta: null, puntos: 1 }));
+    const partes = [
+      { id: 10, tipo: "multiple_choice", orden: 1, cantidadPreguntas: 2, preguntas },
+      { id: 11, tipo: "multiple_choice", orden: 2, preguntas: [] },
+    ];
+    const prisma = {
+      examAttempt: {
+        findUnique: jest.fn()
+          .mockResolvedValueOnce({
+            id: 5, userId: 1, examId: 1, estado: "en_progreso", partStatus: "en_curso",
+            currentPartIndex: 0, puntaje: null, puntajesPartes: null, ordenPreguntas: [4, 2],
+            examWindow: null, exam: { partes },
+          })
+          .mockResolvedValueOnce({ id: 5, userId: 1, examId: 1, ordenPreguntas: [4, 2] }),
+        update: jest.fn(({ data }) => Promise.resolve({ id: 5, ...data })),
+      },
+      examPart: { findUnique: jest.fn().mockResolvedValue(partes[0]) },
+      respuestaEstudiante: { createMany: jest.fn().mockResolvedValue({ count: 2 }) },
+    };
+
+    const result = await advancePart(prisma, 5, 1, { respuestas: { 4: "respuesta", 2: "otra" } });
+
+    expect(result.error).toBeUndefined();
+    expect(result.attempt.partStatus).toBe("esperando_continuar");
+  });
+
+  it("sigue exigiendo todas las preguntas que le tocaron", async () => {
+    const { advancePart } = await import("../src/services/examAttempt.service.ts");
+    const preguntas = [1, 2, 3].map(id => ({ id, tipo: "essay", opciones: [] }));
+    const prisma = {
+      examAttempt: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 5, userId: 1, examId: 1, estado: "en_progreso", partStatus: "en_curso",
+          currentPartIndex: 0, ordenPreguntas: [3, 1], examWindow: null,
+          exam: { partes: [{ id: 10, tipo: "multiple_choice", preguntas }] },
+        }),
+      },
+    };
+
+    const result = await advancePart(prisma, 5, 1, { respuestas: { 3: "solo una" } });
+
+    expect(result.error.status).toBe(400);
+  });
+});
+
+describe("puntos de los test cases", () => {
+  it("un valor vacío, en 0 o inválido vale 1", async () => {
+    const { puntosDeTestCase } = await import("../src/services/examAttempt.service.ts");
+
+    expect(puntosDeTestCase({ puntos: 3 })).toBe(3);
+    expect(puntosDeTestCase({ puntos: "2.5" })).toBe(2.5);
+    expect(puntosDeTestCase({ puntos: "" })).toBe(1);
+    expect(puntosDeTestCase({ puntos: 0 })).toBe(1);
+    expect(puntosDeTestCase({})).toBe(1);
+  });
+
+  it("con puntos 1, \"\" y 1 la nota se calcula con números, no concatenando", async () => {
+    const { evaluateProgrammingTestCases } = await import("../src/services/examAttempt.service.ts");
+    // El mock de ejecución devuelve siempre output "": pasan los test cases que esperan ""
+    const testCases = [
+      { description: "a", expectedOutput: "", puntos: 1 },
+      { description: "b", expectedOutput: "otra cosa", puntos: "" },
+      { description: "c", expectedOutput: "", puntos: 1 },
+    ];
+
+    const { puntaje } = await evaluateProgrammingTestCases("print()", "python", testCases);
+
+    expect(puntaje).toBeCloseTo(66.67, 2);
+  });
+});
+
+describe("corrección de programación por intento y parte", () => {
+  it("busca el main.py de este intento y esta parte", async () => {
+    const { prepareProgrammingFinishData } = await import("../src/services/examAttempt.service.ts");
+    const prisma = {
+      examPart: { findUnique: jest.fn().mockResolvedValue({ id: 21, lenguajeProgramacion: "python", testCases: [] }) },
+      examFile: { findFirst: jest.fn().mockResolvedValue({ content: "print(2)" }) },
+    };
+
+    const result = await prepareProgrammingFinishData(prisma, { examId: 1, userId: 1, partId: 21, attemptId: 9 });
+
+    expect(prisma.examFile.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ attemptId: 9, partId: 21, filename: "main.py", version: "manual" }),
+    }));
+    expect(result.updateData.codigoProgramacion).toBe("print(2)");
+  });
+});
+

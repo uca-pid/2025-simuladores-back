@@ -7,7 +7,8 @@
     "dev": "tsx src/index.ts",
     "start": "tsx src/index.ts",
     "test": "jest",
-    "migrate:moodle-tokens": "tsx scripts/migrateMoodleTokens.ts"
+    "migrate:moodle-tokens": "tsx scripts/migrateMoodleTokens.ts",
+    "promote-professor": "tsx scripts/promoteProfessor.ts"
   },
   "keywords": [],
   "author": "",
