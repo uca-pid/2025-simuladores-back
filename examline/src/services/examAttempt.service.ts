@@ -385,6 +385,120 @@ export async function prepareProgrammingFinishData(
  * de tipo 'multiple_choice': guarda las respuestas del estudiante en RespuestaEstudiante
  * y calcula el puntaje automático comparando contra las respuestas correctas.
  */
+/**
+ * true si la respuesta (en índices reales, ya traducida) es correcta. Es el
+ * mismo criterio con el que se corrige la parte (prepareMultipleChoiceFinishData)
+ * y se usa también para mostrarle al alumno qué contestó bien, sin revelarle
+ * cuál era la respuesta correcta.
+ */
+export function esRespuestaCorrecta(pregunta: any, respuestaEstudiante: any): boolean {
+  if (respuestaEstudiante === undefined || respuestaEstudiante === null) return false;
+  // Evaluar según el tipo de pregunta
+  if (pregunta.tipo === 'fill_in_blank') {
+    // Para fill_in_blank, la respuesta debe ser un array con los ÍNDICES de las respuestas correctas en orden
+    if (Array.isArray(respuestaEstudiante) && Array.isArray(pregunta.opciones)) {
+      // pregunta.correcta indica cuántas respuestas correctas hay
+      // Las primeras N opciones son las correctas (en orden)
+      const numRespuestasCorrectas = pregunta.correcta || 0;
+      const respuestasCorrectasTexto = pregunta.opciones.slice(0, numRespuestasCorrectas);
+
+      // Verificar que el estudiante seleccionó el número correcto de opciones
+      if (respuestaEstudiante.length === numRespuestasCorrectas) {
+        // Convertir los índices del estudiante a los textos de las respuestas
+        const respuestasEstudianteTexto = respuestaEstudiante.map((indice: number) => {
+          // Validar que el índice está en rango
+          if (indice >= 0 && indice < pregunta.opciones.length) {
+            return pregunta.opciones[indice];
+          }
+          return null;
+        });
+
+        // Verificar que cada respuesta esté en la posición correcta comparando los textos
+        let todasCorrectas = true;
+        for (let i = 0; i < numRespuestasCorrectas; i++) {
+          const estudianteTexto = String(respuestasEstudianteTexto[i] || '').trim();
+          const correctaTexto = String(respuestasCorrectasTexto[i] || '').trim();
+          if (estudianteTexto !== correctaTexto) {
+            todasCorrectas = false;
+            break;
+          }
+        }
+
+        if (todasCorrectas) {
+          return true;
+        }
+      }
+    }
+  } else if (pregunta.tipo === 'matching') {
+    // Para matching, la respuesta es un array donde cada índice representa un concepto
+    // y el valor es el índice de la respuesta seleccionada
+    // Formato: [respuestaParaConcepto0, respuestaParaConcepto1, ...]
+    if (Array.isArray(respuestaEstudiante) && Array.isArray(pregunta.opciones)) {
+      const numConceptos = pregunta.correcta || 0;
+
+      // Verificar que el estudiante respondió para todos los conceptos
+      if (respuestaEstudiante.length === numConceptos) {
+        let todasCorrectas = true;
+
+        // Verificar cada emparejamiento
+        for (let i = 0; i < numConceptos; i++) {
+          // La respuesta correcta para el concepto i es la que está en la posición (correcta + i)
+          const indiceRespuestaCorrecta = numConceptos + i;
+          const indiceRespuestaEstudiante = respuestaEstudiante[i];
+
+          // Comparar los índices de las respuestas
+          if (indiceRespuestaEstudiante !== indiceRespuestaCorrecta) {
+            todasCorrectas = false;
+            break;
+          }
+        }
+
+        if (todasCorrectas) {
+          return true;
+        }
+      }
+    }
+  } else if (pregunta.tipo === 'short_answer') {
+    // La respuesta aceptable se compara sin distinguir mayúsculas/espacios extra;
+    // `opciones` tiene todas las variantes de respuesta aceptadas por el profesor.
+    if (Array.isArray(pregunta.opciones)) {
+      const estudianteTexto = String(respuestaEstudiante || '').trim().toLowerCase();
+      const aceptadas = pregunta.opciones.map((o: string) => String(o || '').trim().toLowerCase());
+      if (estudianteTexto && aceptadas.includes(estudianteTexto)) {
+        return true;
+      }
+    }
+  } else if (pregunta.tipo === 'numeric') {
+    // opciones = [valorCorrecto, tolerancia]
+    if (Array.isArray(pregunta.opciones)) {
+      const valorCorrecto = Number(pregunta.opciones[0]);
+      const tolerancia = Number(pregunta.opciones[1]) || 0;
+      const valorEstudiante = Number(respuestaEstudiante);
+      if (!isNaN(valorEstudiante) && Math.abs(valorEstudiante - valorCorrecto) <= tolerancia) {
+        return true;
+      }
+    }
+  } else if (pregunta.tipo === 'multiple_response') {
+    // Selección múltiple (checkbox): correcta solo si marcó EXACTAMENTE el
+    // mismo conjunto de opciones que `correctas` (sin importar el orden).
+    if (Array.isArray(respuestaEstudiante) && Array.isArray(pregunta.correctas)) {
+      const marcadas = [...respuestaEstudiante].sort((a, b) => a - b);
+      const esperadas = [...pregunta.correctas].sort((a: number, b: number) => a - b);
+      const mismoConjunto = marcadas.length === esperadas.length &&
+        marcadas.every((v, idx) => v === esperadas[idx]);
+      if (mismoConjunto) {
+        return true;
+      }
+    }
+  } else {
+    // Para multiple_choice y true_false, comparar índice directamente
+    if (respuestaEstudiante === pregunta.correcta) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function prepareMultipleChoiceFinishData(
   prisma: PrismaClient,
   attemptId: number,
@@ -449,115 +563,8 @@ export async function prepareMultipleChoiceFinishData(
     // IMPORTANTE: Las respuestas ahora vienen con preguntaId como key (no índice)
     // para soportar orden aleatorio de preguntas
     preguntasAutoCorregibles.forEach((pregunta) => {
-      const respuestaEstudiante = respuestas?.[pregunta.id];
-
-      if (respuestaEstudiante === undefined || respuestaEstudiante === null) {
-        // No respondió
-        return;
-      }
-
-      // Evaluar según el tipo de pregunta
-      if (pregunta.tipo === 'fill_in_blank') {
-        // Para fill_in_blank, la respuesta debe ser un array con los ÍNDICES de las respuestas correctas en orden
-        if (Array.isArray(respuestaEstudiante) && Array.isArray(pregunta.opciones)) {
-          // pregunta.correcta indica cuántas respuestas correctas hay
-          // Las primeras N opciones son las correctas (en orden)
-          const numRespuestasCorrectas = pregunta.correcta || 0;
-          const respuestasCorrectasTexto = pregunta.opciones.slice(0, numRespuestasCorrectas);
-
-          // Verificar que el estudiante seleccionó el número correcto de opciones
-          if (respuestaEstudiante.length === numRespuestasCorrectas) {
-            // Convertir los índices del estudiante a los textos de las respuestas
-            const respuestasEstudianteTexto = respuestaEstudiante.map((indice: number) => {
-              // Validar que el índice está en rango
-              if (indice >= 0 && indice < pregunta.opciones.length) {
-                return pregunta.opciones[indice];
-              }
-              return null;
-            });
-
-            // Verificar que cada respuesta esté en la posición correcta comparando los textos
-            let todasCorrectas = true;
-            for (let i = 0; i < numRespuestasCorrectas; i++) {
-              const estudianteTexto = String(respuestasEstudianteTexto[i] || '').trim();
-              const correctaTexto = String(respuestasCorrectasTexto[i] || '').trim();
-              if (estudianteTexto !== correctaTexto) {
-                todasCorrectas = false;
-                break;
-              }
-            }
-
-            if (todasCorrectas) {
-              puntosObtenidos += (pregunta.puntos || 1);
-            }
-          }
-        }
-      } else if (pregunta.tipo === 'matching') {
-        // Para matching, la respuesta es un array donde cada índice representa un concepto
-        // y el valor es el índice de la respuesta seleccionada
-        // Formato: [respuestaParaConcepto0, respuestaParaConcepto1, ...]
-        if (Array.isArray(respuestaEstudiante) && Array.isArray(pregunta.opciones)) {
-          const numConceptos = pregunta.correcta || 0;
-
-          // Verificar que el estudiante respondió para todos los conceptos
-          if (respuestaEstudiante.length === numConceptos) {
-            let todasCorrectas = true;
-
-            // Verificar cada emparejamiento
-            for (let i = 0; i < numConceptos; i++) {
-              // La respuesta correcta para el concepto i es la que está en la posición (correcta + i)
-              const indiceRespuestaCorrecta = numConceptos + i;
-              const indiceRespuestaEstudiante = respuestaEstudiante[i];
-
-              // Comparar los índices de las respuestas
-              if (indiceRespuestaEstudiante !== indiceRespuestaCorrecta) {
-                todasCorrectas = false;
-                break;
-              }
-            }
-
-            if (todasCorrectas) {
-              puntosObtenidos += (pregunta.puntos || 1);
-            }
-          }
-        }
-      } else if (pregunta.tipo === 'short_answer') {
-        // La respuesta aceptable se compara sin distinguir mayúsculas/espacios extra;
-        // `opciones` tiene todas las variantes de respuesta aceptadas por el profesor.
-        if (Array.isArray(pregunta.opciones)) {
-          const estudianteTexto = String(respuestaEstudiante || '').trim().toLowerCase();
-          const aceptadas = pregunta.opciones.map((o: string) => String(o || '').trim().toLowerCase());
-          if (estudianteTexto && aceptadas.includes(estudianteTexto)) {
-            puntosObtenidos += (pregunta.puntos || 1);
-          }
-        }
-      } else if (pregunta.tipo === 'numeric') {
-        // opciones = [valorCorrecto, tolerancia]
-        if (Array.isArray(pregunta.opciones)) {
-          const valorCorrecto = Number(pregunta.opciones[0]);
-          const tolerancia = Number(pregunta.opciones[1]) || 0;
-          const valorEstudiante = Number(respuestaEstudiante);
-          if (!isNaN(valorEstudiante) && Math.abs(valorEstudiante - valorCorrecto) <= tolerancia) {
-            puntosObtenidos += (pregunta.puntos || 1);
-          }
-        }
-      } else if (pregunta.tipo === 'multiple_response') {
-        // Selección múltiple (checkbox): correcta solo si marcó EXACTAMENTE el
-        // mismo conjunto de opciones que `correctas` (sin importar el orden).
-        if (Array.isArray(respuestaEstudiante) && Array.isArray(pregunta.correctas)) {
-          const marcadas = [...respuestaEstudiante].sort((a, b) => a - b);
-          const esperadas = [...pregunta.correctas].sort((a: number, b: number) => a - b);
-          const mismoConjunto = marcadas.length === esperadas.length &&
-            marcadas.every((v, idx) => v === esperadas[idx]);
-          if (mismoConjunto) {
-            puntosObtenidos += (pregunta.puntos || 1);
-          }
-        }
-      } else {
-        // Para multiple_choice y true_false, comparar índice directamente
-        if (respuestaEstudiante === pregunta.correcta) {
-          puntosObtenidos += (pregunta.puntos || 1);
-        }
+      if (esRespuestaCorrecta(pregunta, respuestas?.[pregunta.id])) {
+        puntosObtenidos += (pregunta.puntos || 1);
       }
     });
 
