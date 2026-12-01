@@ -296,6 +296,12 @@ describe("ExamAttemptRoute", () => {
       examWindowId: 1,
       estado: "finalizado",
       puntaje: 10,
+      testResults: [{
+        description: "caso básico",
+        passed: true,
+        expected: "respuesta esperada",
+        actual: "respuesta del alumno",
+      }],
       exam: {
         partes: [{
           id: 1,
@@ -355,6 +361,12 @@ describe("ExamAttemptRoute", () => {
 
       expect(res.statusCode).toBe(200);
       expect(res.body).toHaveProperty("puntaje", 10);
+      expect(res.body.testResults[0]).toMatchObject({
+        description: "caso básico",
+        passed: true,
+        actual: "respuesta del alumno",
+      });
+      expect(res.body.testResults[0]).not.toHaveProperty("expected");
       expect(res.body.exam.partes[0]).not.toHaveProperty("solucionReferencia");
       expect(res.body.exam.partes[0]).not.toHaveProperty("testCases");
       expect(res.body.exam.partes[0].preguntas[0]).not.toHaveProperty("correcta");

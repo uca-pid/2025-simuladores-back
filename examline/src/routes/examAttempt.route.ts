@@ -610,6 +610,15 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       // Agregar archivos al resultado
       const result = {
         ...attempt,
+        testResults: Array.isArray(attempt.testResults)
+          ? attempt.testResults.map((testResult) => {
+              if (!testResult || typeof testResult !== "object" || Array.isArray(testResult)) {
+                return testResult;
+              }
+              const { expected: _expected, ...studentTestResult } = testResult;
+              return studentTestResult;
+            })
+          : attempt.testResults,
         exam: {
           ...attempt.exam,
           partes: attempt.exam.partes.map((parte) => ({
