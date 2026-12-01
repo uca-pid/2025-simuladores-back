@@ -3,6 +3,7 @@ import { PrismaClient } from '@prisma/client';
 import { authenticateToken, requireRole } from '../middleware/auth';
 import CodeExecutionService, { requiereEjecucionDisponible } from '../services/codeExecution.service.ts';
 import { loadExamDatasets } from '../services/exam.service.ts';
+import { parteDeProgramacionEnCurso } from '../services/attemptAccess.service.ts';
 
 const CodeExecutionRoute = (prisma: PrismaClient) => {
   const router = Router();
@@ -18,7 +19,7 @@ const CodeExecutionRoute = (prisma: PrismaClient) => {
    */
   router.post('/run', authenticateToken, async (req, res) => {
     try {
-      const { code, language, examId, partId, input } = req.body;
+      const { code, language, examId, input } = req.body;
       const userId = req.user!.userId;
       const userRole = req.user!.rol;
 
@@ -35,49 +36,37 @@ const CodeExecutionRoute = (prisma: PrismaClient) => {
         });
       }
 
-      // Validar examen y permisos
+      // Datasets del examen: sólo para quien tiene derecho a verlos AHORA
+      // (tickets #51 y #56). El partId del cliente no se usa: la parte sale
+      // del intento del alumno, que es server-authoritative.
       let datasets;
-      if (examId) {
-        const exam = await prisma.exam.findUnique({
-          where: { id: parseInt(examId) }
-        });
+      if (examId !== undefined && examId !== null && examId !== '') {
+        const examIdNum = parseInt(examId);
+        if (isNaN(examIdNum)) {
+          return res.status(400).json({ error: 'ID de examen inválido' });
+        }
 
+        const exam = await prisma.exam.findUnique({ where: { id: examIdNum } });
         if (!exam) {
           return res.status(404).json({ error: 'Examen no encontrado' });
         }
 
-        // 🔒 Validación de seguridad: verificar que el estudiante esté inscrito
         if (userRole === 'student') {
-          const inscription = await prisma.inscription.findFirst({
-            where: {
-              userId: userId,
-              examWindow: {
-                examId: parseInt(examId),
-                activa: true
-              },
-              cancelledAt: null
-            }
-          });
-
-          if (!inscription) {
-            return res.status(403).json({ error: 'No estás inscrito en una ventana activa de este examen' });
+          // Intento en curso, ventana abierta y parte actual de programación;
+          // sólo los datasets de esa parte (no los de partes futuras)
+          const acceso = await parteDeProgramacionEnCurso(prisma, userId, examIdNum);
+          if (acceso.error) {
+            return res.status(acceso.error.status).json({ error: acceso.error.error, code: acceso.error.code });
           }
-        }
-
-        // Los datasets viven en cada ExamPart (no en Exam). Si el cliente indica la
-        // parte se usan los de esa parte; si no, los de todas las partes del examen.
-        let parts = await prisma.examPart.findMany({
-          where: {
-            examId: parseInt(examId),
-            ...(partId ? { id: parseInt(partId) } : {})
+          datasets = await loadExamDatasets(acceso.parte!);
+        } else {
+          // Profesor: sólo con sus propios exámenes, igual que /execute (ticket #51)
+          if (userRole !== 'system' && exam.profesorId !== userId) {
+            return res.status(403).json({ error: 'No tienes permiso para usar los datasets de este examen' });
           }
-        });
-        if (parts.length === 0 && partId) {
-          // partId inválido o de otro examen: usar las partes del examen
-          parts = await prisma.examPart.findMany({ where: { examId: parseInt(examId) } });
+          const parts = await prisma.examPart.findMany({ where: { examId: examIdNum } });
+          datasets = (await Promise.all(parts.map(p => loadExamDatasets(p)))).flat();
         }
-        const loaded = await Promise.all(parts.map(p => loadExamDatasets(p)));
-        datasets = loaded.flat();
       }
 
       // Ejecutar código
