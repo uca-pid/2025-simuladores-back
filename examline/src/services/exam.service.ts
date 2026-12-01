@@ -581,6 +581,10 @@ export async function getExamById(
               return mezclarOpcionesParaAlumno(sinCorrectas, userId, examId);
             }
             const { correcta, ...preguntaSinRespuesta } = sinCorrectas;
+            if (pregunta.tipo === 'short_answer' || pregunta.tipo === 'numeric') {
+              const { opciones, ...preguntaSinRespuestasAceptadas } = preguntaSinRespuesta;
+              return mezclarOpcionesParaAlumno(preguntaSinRespuestasAceptadas, userId, examId);
+            }
             return mezclarOpcionesParaAlumno(preguntaSinRespuesta, userId, examId);
           })
         : [];

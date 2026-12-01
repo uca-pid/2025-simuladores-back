@@ -51,6 +51,26 @@ const uploadAnswerFileToCloudinary = (buffer: Buffer, publicId: string): Promise
 
 const ExamAttemptRoute = (prisma: PrismaClient) => {
   const router = Router();
+  const redactStudentResultFields = <T extends {
+    puntaje?: unknown;
+    testResults?: unknown;
+    calificacionManual?: unknown;
+    comentariosCorreccion?: unknown;
+    corregidoPor?: unknown;
+    corregidoAt?: unknown;
+  }>(attempt: T) => {
+    const {
+      puntaje: _puntaje,
+      testResults: _testResults,
+      calificacionManual: _calificacionManual,
+      comentariosCorreccion: _comentariosCorreccion,
+      corregidoPor: _corregidoPor,
+      corregidoAt: _corregidoAt,
+      ...studentAttempt
+    } = attempt;
+    return studentAttempt;
+  };
+
   const requireSEBForAttempt = async (req: Request, res: Response, next: NextFunction) => {
     const attemptId = Number(req.params.attemptId);
     if (!Number.isInteger(attemptId) || attemptId < 1) return next();
@@ -182,7 +202,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         return res.status(404).json({ error: "Examen no encontrado" });
       }
 
-      res.json(attempt);
+      res.json(redactStudentResultFields(attempt));
     } catch (error) {
       console.error('Error starting exam attempt:', error);
       res.status(500).json({ error: "Error iniciando intento de examen" });
@@ -231,7 +251,10 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         }
       });
 
-      res.json({ message: "Código guardado exitosamente", attempt: updatedAttempt });
+      res.json({
+        message: "Código guardado exitosamente",
+        attempt: redactStudentResultFields(updatedAttempt)
+      });
     } catch (error) {
       console.error('Error saving code:', error);
       res.status(500).json({ error: "Error guardando código" });
@@ -305,7 +328,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         data: updateData
       });
 
-      res.json(updatedAttempt);
+      res.json(redactStudentResultFields(updatedAttempt));
     } catch (error) {
       console.error('Error finishing exam attempt:', error);
       res.status(500).json({ error: "Error finalizando intento de examen" });
@@ -331,7 +354,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         return res.status(result.error.status).json({ error: result.error.error });
       }
 
-      res.json(result.attempt);
+      res.json(redactStudentResultFields(result.attempt));
     } catch (error) {
       console.error('Error advancing exam part:', error);
       res.status(500).json({ error: "Error avanzando de parte" });
@@ -355,7 +378,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         return res.status(result.error.status).json({ error: result.error.error });
       }
 
-      res.json(result.attempt);
+      res.json(redactStudentResultFields(result.attempt));
     } catch (error) {
       console.error('Error continuing to next exam part:', error);
       res.status(500).json({ error: "Error continuando a la siguiente parte" });
@@ -568,7 +591,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         return res.status(403).json({ error: "El intento debe estar finalizado para ver resultados" });
       }
 
-      if (attempt.examWindow && attempt.examWindow.notasPublicadas !== true) {
+      if (!attempt.examWindow || attempt.examWindow.notasPublicadas !== true) {
         return res.status(403).json({ error: "Los resultados todavía no fueron publicados" });
       }
 
@@ -587,6 +610,23 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       // Agregar archivos al resultado
       const result = {
         ...attempt,
+        exam: {
+          ...attempt.exam,
+          partes: attempt.exam.partes.map((parte) => ({
+            ...Object.fromEntries(
+              Object.entries(parte).filter(([key]) => !["solucionReferencia", "testCases"].includes(key))
+            ),
+            preguntas: parte.preguntas.map((pregunta) => {
+              const preguntaSinClaves = Object.fromEntries(
+                Object.entries(pregunta).filter(([key]) => !["correcta", "correctas"].includes(key))
+              );
+              if (["short_answer", "numeric"].includes(pregunta.tipo)) {
+                delete preguntaSinClaves.opciones;
+              }
+              return preguntaSinClaves;
+            })
+          }))
+        },
         respuestas: respuestasLegacy, // Usar formato legacy para compatibilidad con frontend
         examFiles: examFiles
       };

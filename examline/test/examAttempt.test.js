@@ -277,6 +277,7 @@ describe("ExamAttemptRoute", () => {
       expect(res.statusCode).toBe(200);
       expect(res.body).toHaveProperty("hasAttempt", false);
     });
+
   });
 
   describe("GET /exam-attempts/:attemptId/results", () => {
@@ -295,7 +296,35 @@ describe("ExamAttemptRoute", () => {
       examWindowId: 1,
       estado: "finalizado",
       puntaje: 10,
-      exam: { partes: [] },
+      exam: {
+        partes: [{
+          id: 1,
+          tipo: "multiple_choice",
+          solucionReferencia: "secret reference",
+          testCases: [{ input: "secret input", expectedOutput: "secret output" }],
+          preguntas: [{
+            id: 1,
+            texto: "Pregunta",
+            opciones: ["A", "B"],
+            correcta: 1,
+            correctas: [1],
+          }, {
+            id: 2,
+            tipo: "short_answer",
+            texto: "Respuesta corta",
+            opciones: ["respuesta secreta"],
+            correcta: null,
+            correctas: null,
+          }, {
+            id: 3,
+            tipo: "numeric",
+            texto: "Respuesta numérica",
+            opciones: ["42", "0.5"],
+            correcta: null,
+            correctas: null,
+          }],
+        }],
+      },
       examWindow: {
         id: 1,
         nombre: "Ventana de prueba",
@@ -326,6 +355,35 @@ describe("ExamAttemptRoute", () => {
 
       expect(res.statusCode).toBe(200);
       expect(res.body).toHaveProperty("puntaje", 10);
+      expect(res.body.exam.partes[0]).not.toHaveProperty("solucionReferencia");
+      expect(res.body.exam.partes[0]).not.toHaveProperty("testCases");
+      expect(res.body.exam.partes[0].preguntas[0]).not.toHaveProperty("correcta");
+      expect(res.body.exam.partes[0].preguntas[0]).not.toHaveProperty("correctas");
+      expect(res.body.exam.partes[0].preguntas[1]).not.toHaveProperty("opciones");
+      expect(res.body.exam.partes[0].preguntas[2]).not.toHaveProperty("opciones");
     });
+
+    it("blocks results for completed attempts without a publication window", async () => {
+      const attemptWithoutWindow = createResultAttempt(true);
+      attemptWithoutWindow.examWindow = null;
+      prismaMock.examAttempt.findUnique
+        .mockResolvedValueOnce(sebCheckAttempt)
+        .mockResolvedValueOnce(attemptWithoutWindow);
+
+      const res = await request(app).get("/exam-attempts/1/results");
+
+      expect(res.statusCode).toBe(403);
+      expect(res.body).toEqual({ error: "Los resultados todavía no fueron publicados" });
+    });
+  });
+
+  it("does not select grades in the student attempt history", async () => {
+    prismaMock.examAttempt.findMany.mockResolvedValue([]);
+
+    const res = await request(app).get("/exam-attempts/my-attempts");
+
+    expect(res.statusCode).toBe(200);
+    const query = prismaMock.examAttempt.findMany.mock.calls[0][0];
+    expect(query.select).not.toHaveProperty("puntaje");
   });
 });
