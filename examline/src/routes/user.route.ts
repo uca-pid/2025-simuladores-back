@@ -1,14 +1,35 @@
 import { type PrismaClient } from "@prisma/client";
 import { Router } from "express";
-import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { generateToken, refreshToken } from "../utils/jwt.ts";
 import { authenticateToken, requireRole } from "../middleware/auth.ts";
 import { loginRateLimit, signupRateLimit, forgotPasswordRateLimit } from "../middleware/rateLimit.ts";
 import { sendPasswordResetEmail } from "../utils/email.ts";
+import { hashearPassword, validarFortalezaPassword, verificarPassword } from "../utils/password.ts";
+
+const EMAIL_VALIDO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const UserRoute = (prisma: PrismaClient) => {
   const router = Router();
+
+  // Get current user info before the parameterized /:id route.
+  router.get('/me', authenticateToken, async (req, res) => {
+    try {
+      const user = await prisma.user.findUnique({
+        where: { id: req.user!.userId },
+        select: { id: true, nombre: true, email: true, rol: true },
+      });
+
+      if (!user) {
+        return res.status(404).json({ error: 'Usuario no encontrado' });
+      }
+
+      res.json(user);
+    } catch (error) {
+      console.error('Error al obtener información del usuario:', error);
+      res.status(500).json({ error: 'Error al obtener información del usuario' });
+    }
+  });
 
   // Obtener un usuario por id (protected)
   router.get('/:id', authenticateToken, async (req, res) => {
@@ -17,13 +38,28 @@ const UserRoute = (prisma: PrismaClient) => {
       const requestingUserId = req.user!.userId;
       const requestingUserRole = req.user!.rol;
 
-      // Validación de permisos: solo el propietario, profesores o system pueden ver detalles
-      if (requestingUserRole === 'student' && requestingUserId !== targetUserId) {
-        return res.status(403).json({ error: 'No tienes permisos para ver este usuario' });
+      if (!Number.isInteger(targetUserId) || targetUserId < 1) {
+        return res.status(400).json({ error: 'ID de usuario inválido' });
       }
 
-      const user = await prisma.user.findUnique({
-        where: { id: targetUserId },
+      const accessFilter = requestingUserRole === 'system'
+        ? { id: targetUserId }
+        : {
+            id: targetUserId,
+            OR: [
+              { id: requestingUserId },
+              ...(requestingUserRole === 'professor' ? [{
+                inscripciones: {
+                  some: {
+                    cancelledAt: null,
+                    examWindow: { exam: { profesorId: requestingUserId } },
+                  },
+                },
+              }] : []),
+            ],
+          };
+      const user = await prisma.user.findFirst({
+        where: accessFilter,
         select: { id: true, nombre: true, email: true, rol: true },
       });
 
@@ -39,44 +75,54 @@ const UserRoute = (prisma: PrismaClient) => {
 
 // Registrar usuario
   router.post("/signup", signupRateLimit, async (req, res) => {
-    const { nombre, email, password, rol } = req.body;
+    // El rol NO se toma del body: el registro público siempre crea alumnos.
+    // Los profesores se dan de alta con `npm run promote-professor -- <email>`
+    // (scripts/promoteProfessor.ts). Antes se aceptaba rol: "professor" del
+    // body, y cualquiera podía crearse una cuenta de profesor (ticket #47).
+    const { nombre, email, password } = req.body;
 
     try {
-      // 🔒 Bloquear explícitamente system
-      if (rol === "system") {
-        return res.status(403).json({
-          error: "No se puede crear un usuario system",
+      if (typeof nombre !== "string" || !nombre.trim() || typeof email !== "string" || !EMAIL_VALIDO.test(email.trim())) {
+        return res.status(400).json({ error: "Nombre y email válidos son requeridos." });
+      }
+      const normalizedEmail = email.trim().toLowerCase();
+      const errorPassword = validarFortalezaPassword(password);
+      if (errorPassword) {
+        return res.status(400).json({ error: errorPassword });
+      }
+
+      const existingUser = await prisma.user.findFirst({
+        where: { email: { equals: normalizedEmail, mode: "insensitive" } },
+        select: { id: true },
+      });
+      if (existingUser) {
+        return res.status(202).json({
+          message: "Si el correo estaba disponible, la cuenta se registró. Iniciá sesión para continuar.",
         });
       }
 
-      // ✅ Solo roles permitidos
-      const allowedRoles = ["student", "professor"] as const;
+      // La contraseña llega tal cual (por HTTPS) y se hashea sólo acá (ver utils/password.ts)
+      const passwordHash = await hashearPassword(password);
 
-      const finalRole = allowedRoles.includes(rol)
-        ? rol
-        : "student"; // default seguro
-
-      const existingUser = await prisma.user.findUnique({ where: { email } });
-      if (existingUser) {
-        return res.status(400).json({ error: "El email ya está registrado." });
-      }
-
-      // Password sigue como lo tenés hoy (doble hash)
-      const doubleHashedPassword = await bcrypt.hash(password, 10);
-
-      const user = await prisma.user.create({
+      await prisma.user.create({
         data: {
           nombre,
-          email,
-          password: doubleHashedPassword,
-          rol: finalRole,
+          email: normalizedEmail,
+          password: passwordHash,
+          rol: "student",
         },
-        select: { id: true, nombre: true, email: true, rol: true },
       });
 
-      res.status(201).json(user);
+      res.status(202).json({
+        message: "Si el correo estaba disponible, la cuenta se registró. Iniciá sesión para continuar.",
+      });
 
     } catch (error) {
+      if (typeof error === "object" && error !== null && "code" in error && error.code === "P2002") {
+        return res.status(202).json({
+          message: "Si el correo estaba disponible, la cuenta se registró. Iniciá sesión para continuar.",
+        });
+      }
       console.error("Error al crear el usuario:", error);
       res.status(500).json({ error: "Error al crear el usuario." });
     }
@@ -88,7 +134,15 @@ router.post('/login', loginRateLimit, async (req, res) => {
   const { email, password } = req.body;
 
   try {
-    const user = await prisma.user.findUnique({ where: { email } });
+    if (typeof password !== "string" || password.length === 0) {
+      return res.status(400).json({ error: "Email y contraseña son requeridos" });
+    }
+    const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+    const user = normalizedEmail
+      ? await prisma.user.findFirst({
+          where: { email: { equals: normalizedEmail, mode: "insensitive" } },
+        })
+      : null;
 
     // Hash dummy para evitar timing attacks si el usuario no existe
     const dummyHash =
@@ -96,13 +150,18 @@ router.post('/login', loginRateLimit, async (req, res) => {
 
     const passwordToCompare = user ? user.password : dummyHash;
 
-    const isPasswordCorrect = await bcrypt.compare(password, passwordToCompare);
+    // Acepta el formato nuevo y el viejo (SHA-256 del front) y migra al nuevo
+    const verificacion = await verificarPassword(password, user ? user.email : String(email ?? ''), passwordToCompare);
 
     // ❌ NO diferenciar si el email existe o no
-    if (!user || !isPasswordCorrect) {
+    if (!user || !verificacion.ok) {
       return res.status(401).json({
         error: 'Credenciales inválidas',
       });
+    }
+
+    if (verificacion.necesitaRehash) {
+      await prisma.user.update({ where: { id: user.id }, data: { password: await hashearPassword(password) } });
     }
 
     const tokenPayload = {
@@ -137,16 +196,22 @@ router.post('/login', loginRateLimit, async (req, res) => {
     const { email } = req.body;
 
     try {
-      const user = await prisma.user.findUnique({ where: { email } });
+      const normalizedEmail = typeof email === "string" ? email.trim().toLowerCase() : "";
+      const user = normalizedEmail
+        ? await prisma.user.findFirst({
+            where: { email: { equals: normalizedEmail, mode: "insensitive" } },
+          })
+        : null;
 
       // ❌ NO revelar si el email existe o no
       if (user) {
         const resetToken = crypto.randomBytes(32).toString('hex');
+        const resetTokenHash = crypto.createHash("sha256").update(resetToken).digest("hex");
         const resetTokenExpiry = new Date(Date.now() + 60 * 60 * 1000); // 1 hora
 
         await prisma.user.update({
           where: { id: user.id },
-          data: { resetToken, resetTokenExpiry },
+          data: { resetToken: resetTokenHash, resetTokenExpiry },
         });
 
         await sendPasswordResetEmail(user.email, user.nombre, resetToken);
@@ -165,33 +230,36 @@ router.post('/login', loginRateLimit, async (req, res) => {
     const { password, email } = req.body;
 
     try {
-      if (!password) {
-        return res.status(400).json({ error: 'Debe ingresar una nueva contraseña.' });
+      const errorPassword = validarFortalezaPassword(password);
+      if (errorPassword) {
+        return res.status(400).json({ error: errorPassword });
+      }
+      if (typeof token !== 'string' || !/^[a-f0-9]{64}$/i.test(token)) {
+        return res.status(400).json({ error: 'El link de recuperación es inválido o expiró.' });
       }
       if (!email || typeof email !== 'string') {
         return res.status(400).json({ error: 'Ingresá tu email para confirmar el cambio.' });
       }
 
-      const user = await prisma.user.findUnique({ where: { resetToken: token } });
+      const resetTokenHash = crypto.createHash("sha256").update(token).digest("hex");
+      const user = await prisma.user.findUnique({ where: { resetToken: resetTokenHash } });
 
       if (!user || !user.resetTokenExpiry || user.resetTokenExpiry < new Date()) {
         return res.status(400).json({ error: 'El link de recuperación es inválido o expiró.' });
       }
 
-      // El front hashea la contraseña nueva usando el email tipeado como sal (igual
-      // que en el login). Si no es el email de la cuenta, el hash guardado nunca
-      // coincidiría al iniciar sesión y la cuenta quedaría bloqueada: se rechaza
-      // sin consumir el link, para que pueda corregirlo y volver a intentar.
+      // Se pide el email de la cuenta para confirmar el cambio: si no es el de
+      // la cuenta, se rechaza sin consumir el link.
       if (email.trim().toLowerCase() !== user.email.trim().toLowerCase()) {
         return res.status(400).json({ error: 'El email no corresponde a este link de recuperación.' });
       }
 
-      const doubleHashedPassword = await bcrypt.hash(password, 10);
+      const passwordHash = await hashearPassword(password);
 
       await prisma.user.update({
         where: { id: user.id },
         data: {
-          password: doubleHashedPassword,
+          password: passwordHash,
           resetToken: null,
           resetTokenExpiry: null,
         },
@@ -211,40 +279,38 @@ router.post('/login', loginRateLimit, async (req, res) => {
         return res.status(401).json({ error: 'Usuario no autenticado' });
       }
 
-      // Generate a new token with the same user data
-      const newToken = refreshToken(req.user);
-
-      res.json({
-        message: 'Token renovado exitosamente',
-        token: newToken,
-        user: req.user,
-      });
-    } catch (error) {
-      console.error('Error al renovar token:', error);
-      res.status(500).json({ error: 'Error al renovar el token' });
-    }
-  });
-
-  // Get current user info (protected route)
-  router.get('/me', authenticateToken, async (req, res) => {
-    try {
-      if (!req.user) {
-        return res.status(401).json({ error: 'Usuario no autenticado' });
-      }
-
+      // Releer el usuario desde la base en vez de reusar el payload decodificado
+      // del JWT viejo (que trae exp/iat/iss y, si un usuario fue borrado o
+      // cambió de rol, datos desactualizados).
       const user = await prisma.user.findUnique({
         where: { id: req.user.userId },
         select: { id: true, nombre: true, email: true, rol: true },
       });
 
       if (!user) {
-        return res.status(404).json({ error: 'Usuario no encontrado' });
+        return res.status(401).json({ error: 'Usuario no encontrado' });
       }
 
-      res.json(user);
+      const tokenPayload = {
+        userId: user.id,
+        email: user.email,
+        nombre: user.nombre,
+        rol: user.rol,
+      };
+
+      // Si la sesión venía de un intercambio SEB, el token nuevo conserva ese
+      // vínculo: sin él, al primer refresh el alumno que rinde con SEB recibía
+      // 403 en draft/advance/files (se había perdido al mergear #57 con #49).
+      const newToken = refreshToken({ ...tokenPayload, sebExchangeCodeId: req.user.sebExchangeCodeId });
+
+      res.json({
+        message: 'Token renovado exitosamente',
+        token: newToken,
+        user: tokenPayload,
+      });
     } catch (error) {
-      console.error('Error al obtener información del usuario:', error);
-      res.status(500).json({ error: 'Error al obtener información del usuario' });
+      console.error('Error al renovar token:', error);
+      res.status(500).json({ error: 'Error al renovar el token' });
     }
   });
 
@@ -265,19 +331,22 @@ router.post('/login', loginRateLimit, async (req, res) => {
     if (nombre) dataToUpdate.nombre = nombre;
 
     // Cambiar contraseña
-    if (password && password.trim() !== "") {
-      if (!currentPassword) {
+    if (password !== undefined && password !== "") {
+      const errorPassword = validarFortalezaPassword(password);
+      if (errorPassword) {
+        return res.status(400).json({ error: errorPassword });
+      }
+      if (typeof currentPassword !== "string" || currentPassword.length === 0) {
         return res.status(400).json({ error: 'Debe ingresar la contraseña actual para cambiarla' });
       }
 
-      // Both passwords come client-side hashed, compare with stored double-hashed password
-      const isCurrentPasswordCorrect = await bcrypt.compare(currentPassword, user.password);
-      if (!isCurrentPasswordCorrect) {
+      // La contraseña actual puede estar todavía en el formato viejo (ver utils/password.ts)
+      const verificacion = await verificarPassword(currentPassword, user.email, user.password);
+      if (!verificacion.ok) {
         return res.status(400).json({ error: 'Contraseña actual incorrecta' });
       }
 
-      // Password is already client-side hashed, now hash it again with bcrypt
-      dataToUpdate.password = await bcrypt.hash(password, 10);
+      dataToUpdate.password = await hashearPassword(password);
     }
 
     const updatedUser = await prisma.user.update({
@@ -323,103 +392,66 @@ router.delete('/:id', authenticateToken, async (req, res) => {
       return res.status(403).json({ error: 'Solo puedes eliminar tu propia cuenta' });
     }
 
-    // Verificar si el usuario existe
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      include: { exams: true }, // Incluye los exámenes que el usuario creó como profesor
-    });
-
-    if (!user) {
-      return res.status(404).json({ error: "Usuario no encontrado." });
-    }
-
-    // Obtener todos los IDs de exámenes que el usuario creó
-    const examIds = user.exams.map(exam => exam.id);
-
-    // Eliminar en cascada todos los datos relacionados con sus exámenes
-    if (examIds.length > 0) {
-      // 1. Eliminar archivos de examen de TODOS los usuarios relacionados con estos exámenes
-      await prisma.examFile.deleteMany({
-        where: { examId: { in: examIds } }
+    const outcome = await prisma.$transaction(async (tx) => {
+      const user = await tx.user.findUnique({
+        where: { id: userId },
+        include: { exams: { select: { id: true } } },
       });
 
-      // 2. Eliminar intentos de examen de TODOS los usuarios
-      await prisma.examAttempt.deleteMany({
-        where: { examId: { in: examIds } }
-      });
+      if (!user) return { status: 404 as const };
 
-      // 3. Eliminar historial de exámenes
-      await prisma.examHistory.deleteMany({
-        where: { examId: { in: examIds } }
-      });
-
-      // 4. Obtener IDs de ventanas de estos exámenes
-      const examWindows = await prisma.examWindow.findMany({
-        where: { examId: { in: examIds } },
-        select: { id: true }
-      });
-      const windowIds = examWindows.map(w => w.id);
-
-      if (windowIds.length > 0) {
-        // 5. Eliminar inscripciones a estas ventanas
-        await prisma.inscription.deleteMany({
-          where: { examWindowId: { in: windowIds } }
+      const examIds = user.exams.map(exam => exam.id);
+      if (user.rol === "professor" && examIds.length > 0) {
+        const submittedAttempts = await tx.examAttempt.count({
+          where: { examId: { in: examIds } },
         });
-
-        // 6. Eliminar las ventanas
-        await prisma.examWindow.deleteMany({
-          where: { id: { in: windowIds } }
-        });
+        if (submittedAttempts > 0) return { status: 409 as const };
       }
 
-      // 7. Eliminar preguntas de los exámenes (Pregunta se relaciona por partId, no examId)
-      await prisma.pregunta.deleteMany({
-        where: { parte: { examId: { in: examIds } } }
-      });
+      if (examIds.length > 0) {
+        await tx.examFile.deleteMany({ where: { examId: { in: examIds } } });
+        await tx.examAttempt.deleteMany({ where: { examId: { in: examIds } } });
+        await tx.examHistory.deleteMany({ where: { examId: { in: examIds } } });
 
-      // 7.5. Eliminar las partes del examen (ExamPart no tiene onDelete: Cascade
-      // desde Exam, así que hay que borrarlas explícitamente antes del examen)
-      await prisma.examPart.deleteMany({
-        where: { examId: { in: examIds } }
-      });
+        const examWindows = await tx.examWindow.findMany({
+          where: { examId: { in: examIds } },
+          select: { id: true },
+        });
+        const windowIds = examWindows.map(window => window.id);
 
-      // 8. Eliminar los exámenes
-      await prisma.exam.deleteMany({
-        where: { id: { in: examIds } }
+        if (windowIds.length > 0) {
+          await tx.inscription.deleteMany({ where: { examWindowId: { in: windowIds } } });
+          await tx.examWindow.deleteMany({ where: { id: { in: windowIds } } });
+        }
+
+        await tx.pregunta.deleteMany({
+          where: { parte: { examId: { in: examIds } } },
+        });
+        await tx.examPart.deleteMany({ where: { examId: { in: examIds } } });
+        await tx.exam.deleteMany({ where: { id: { in: examIds } } });
+      }
+
+      await tx.examFile.deleteMany({ where: { userId } });
+      await tx.examAttempt.deleteMany({ where: { userId } });
+      await tx.examHistory.deleteMany({ where: { userId } });
+      await tx.inscription.deleteMany({ where: { userId } });
+      await tx.questionBank.deleteMany({ where: { profesorId: userId } });
+      await tx.user.delete({ where: { id: userId } });
+
+      return { status: 200 as const, nombre: user.nombre };
+    });
+
+    if (outcome.status === 404) {
+      return res.status(404).json({ error: "Usuario no encontrado." });
+    }
+    if (outcome.status === 409) {
+      return res.status(409).json({
+        error: "No se puede eliminar un profesor con intentos de examen registrados.",
       });
     }
 
-    // Eliminar datos del usuario como estudiante
-    // 9. Eliminar archivos del usuario en otros exámenes
-    await prisma.examFile.deleteMany({
-      where: { userId: userId }
-    });
-
-    // 10. Eliminar intentos del usuario en otros exámenes
-    await prisma.examAttempt.deleteMany({
-      where: { userId: userId }
-    });
-
-    // 11. Eliminar historial del usuario
-    await prisma.examHistory.deleteMany({
-      where: { userId: userId }
-    });
-
-    // 12. Eliminar inscripciones del usuario
-    await prisma.inscription.deleteMany({
-      where: { userId: userId }
-    });
-
-    // 12.5. Eliminar preguntas del banco de preguntas del usuario (si es profesor)
-    await prisma.questionBank.deleteMany({
-      where: { profesorId: userId }
-    });
-
-    // 13. Finalmente, eliminar al usuario
-    await prisma.user.delete({ where: { id: userId } });
-
     res.json({
-      message: `Usuario ${user.nombre} y todos sus datos relacionados han sido eliminados completamente.`,
+      message: `Usuario ${outcome.nombre} y todos sus datos relacionados han sido eliminados completamente.`,
     });
   } catch (error) {
     console.error("Error en el proceso de eliminación:", error);

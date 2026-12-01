@@ -1,9 +1,8 @@
 import { type PrismaClient } from "@prisma/client";
-import { readFile } from "fs/promises";
-import path from "path";
+import { descargarDataset, esNombreDeDatasetValido, esUrlDeDatasetValida, validarDatasetFiles } from "../utils/datasets.ts";
 import CodeExecutionService from "./codeExecution.service.ts";
 import { finConExtension, getMinutosExtra } from "./examTimeExtension.service.ts";
-import { mezclarOpcionesParaAlumno } from "../utils/ofuscacionOpciones.ts";
+import { prepararPreguntaParaAlumno } from "../utils/ofuscacionOpciones.ts";
 import { preguntasDelIntento } from "../utils/preguntasDelIntento.ts";
 import { saveReferenceSolutionFiles } from "./examFiles.service.ts";
 
@@ -13,8 +12,11 @@ import { saveReferenceSolutionFiles } from "./examFiles.service.ts";
  * CodeExecutionService.executeCode / DatasetFile). Soporta tanto el array
  * nuevo `datasetFiles` como, por compatibilidad con exámenes creados antes de
  * esta función, el par legacy `datasetCsvUrl`/`datasetCsvNombre` (un solo archivo).
- * Las urls pueden ser absolutas (Cloudinary) o rutas relativas heredadas de
- * cuando los archivos se guardaban en disco local.
+ *
+ * Sólo se descargan urls de la cuenta de Cloudinary propia (ver
+ * utils/datasets.ts, ticket #46). Ya no se leen rutas del disco: las urls que
+ * no pasan la validación (incluidas rutas relativas de exámenes muy viejos) se
+ * omiten con un aviso en el log.
  */
 export async function loadExamDatasets(part: {
   datasetFiles?: unknown;
@@ -33,16 +35,12 @@ export async function loadExamDatasets(part: {
 
   const datasets = await Promise.all(
     allEntries.map(async ({ url, nombre }) => {
+      if (!esNombreDeDatasetValido(nombre) || !esUrlDeDatasetValida(url)) {
+        console.warn(`Dataset "${String(nombre)}" omitido: la url o el nombre no son válidos (ver utils/datasets.ts)`);
+        return null;
+      }
       try {
-        let content: string;
-        if (/^https?:\/\//i.test(url)) {
-          const response = await fetch(url);
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          content = await response.text();
-        } else {
-          const filePath = path.join(process.cwd(), url.replace(/^\/+/, ""));
-          content = await readFile(filePath, "utf-8");
-        }
+        const content = await descargarDataset(url);
         return { name: nombre, content };
       } catch (err) {
         console.error(`No se pudo leer el dataset "${nombre}" del examen:`, err);
@@ -184,6 +182,12 @@ function validatePart(parte: any, index: number): ExamValidationError | null {
       : [];
     if (testCasesValidos.length === 0) {
       return { status: 400, error: `Parte ${index + 1}: se requiere al menos un test case con el output esperado completo` };
+    }
+
+    // Sólo datasets subidos con upload-dataset (ticket #46)
+    const errorDatasets = validarDatasetFiles(parte.datasetFiles);
+    if (errorDatasets) {
+      return { status: 400, error: `Parte ${index + 1}: ${errorDatasets}` };
     }
 
     // Mismo criterio que el puntaje de las preguntas: si se indica, tiene que
@@ -408,6 +412,17 @@ export async function getExamsForUser(
   return { exams };
 }
 
+/**
+ * Contraseñas de SEB guardadas en el examen (salida y configuración). Desde
+ * que la configuración de SEB pasó de la ventana al examen, viajaban al alumno
+ * en GET /exams/:id y en /results: con la de salida podía cerrar SEB en medio
+ * del examen (ticket #48, que ya lo cubría en los datos de la ventana).
+ */
+export function ocultarSecretosSEB<T extends Record<string, any>>(exam: T): Omit<T, "sebQuitPassword" | "sebSettingsPassword"> {
+  const { sebQuitPassword, sebSettingsPassword, ...resto } = exam;
+  return resto;
+}
+
 /** Tipos de pregunta cuya respuesta correcta se guarda en `opciones`, no en `correcta`. */
 const TIPOS_RESPUESTA_EN_OPCIONES = ['short_answer', 'numeric'];
 
@@ -481,7 +496,7 @@ export async function getExamById(
       }
     });
 
-    if (!inscription) {
+    if (!inscription || inscription.cancelledAt) {
       return {
         error: {
           status: 403,
@@ -578,7 +593,7 @@ export async function getExamById(
     });
     const currentPartIndex = attempt?.currentPartIndex ?? 0;
 
-    const sanitizedExam: any = { ...exam };
+    const sanitizedExam: any = ocultarSecretosSEB(exam);
     sanitizedExam.currentPartIndex = currentPartIndex;
     sanitizedExam.partStatus = attempt?.partStatus ?? 'en_curso';
 
@@ -586,26 +601,24 @@ export async function getExamById(
       const { solucionReferencia, ...parteSinSolucion } = parte;
 
       if (idx !== currentPartIndex) {
-        // Otras partes: no exponer preguntas ni test cases al estudiante
-        const { preguntas, testCases, ...rest } = parteSinSolucion;
-        return { ...rest, preguntas: [], testCases: undefined };
+        // Otras partes: sólo lo necesario para mostrar el avance (cuántas hay y
+        // de qué tipo). Antes se quitaban preguntas y test cases pero seguían
+        // viajando la consigna, el código inicial y las URLs de los datasets,
+        // así que quien rendía la parte 1 ya veía y bajaba lo de la parte 2
+        // (ticket #56).
+        return { id: parte.id, examId: parte.examId, orden: parte.orden, tipo: parte.tipo, preguntas: [], testCases: undefined };
       }
 
       // 🔒 SEGURIDAD: NO enviar respuestas correctas ni datos de test cases de la parte actual,
       // y mandar las opciones ya mezcladas para este alumno (ver ofuscacionOpciones.ts)
       // Solo las preguntas que le tocaron (pool sorteado) y en su orden. Sin
       // intento todavía no hay sorteo: no se manda ninguna (el front inicia el
-      // intento antes de pedir las preguntas).
+      // intento antes de pedir las preguntas). prepararPreguntaParaAlumno saca
+      // correcta/correctas (salvo la cantidad de conceptos en matching, ticket
+      // #54) y ocultarRespuestaEnOpciones las respuestas de short_answer/numeric.
       const preguntas = attempt && Array.isArray(parteSinSolucion.preguntas)
-        ? preguntasDelIntento(parteSinSolucion.preguntas, attempt?.ordenPreguntas).map((pregunta: any) => {
-            const { correctas, ...sinCorrectas } = pregunta;
-            // Para matching y fill_in_blank, 'correcta' indica cantidad, no la respuesta
-            if (pregunta.tipo === 'matching' || pregunta.tipo === 'fill_in_blank') {
-              return mezclarOpcionesParaAlumno(sinCorrectas, userId, examId);
-            }
-            const { correcta, ...preguntaSinRespuesta } = sinCorrectas;
-            return mezclarOpcionesParaAlumno(ocultarRespuestaEnOpciones(preguntaSinRespuesta), userId, examId);
-          })
+        ? preguntasDelIntento(parteSinSolucion.preguntas, attempt?.ordenPreguntas)
+            .map((pregunta: any) => prepararPreguntaParaAlumno(ocultarRespuestaEnOpciones(pregunta), userId, examId))
         : [];
 
       const testCases = Array.isArray(parteSinSolucion.testCases)

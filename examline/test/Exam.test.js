@@ -48,11 +48,14 @@ jest.mock('../src/middleware/auth', () => ({
 
 // Mock CodeExecutionService
 const mockRunTests = jest.fn();
-jest.mock('../src/services/codeExecution.service.ts', () => {
-  return jest.fn().mockImplementation(() => ({
+jest.mock('../src/services/codeExecution.service.ts', () => ({
+  __esModule: true,
+  default: jest.fn().mockImplementation(() => ({
     runTests: mockRunTests,
-  }));
-});
+  })),
+  // El bloqueo de producción (ticket #44) se prueba en ejecucionProduccion.test.js
+  requiereEjecucionDisponible: (req, res, next) => next(),
+}));
 
 const app = express();
 app.use(cors());

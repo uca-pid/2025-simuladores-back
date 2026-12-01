@@ -13,6 +13,25 @@ export interface StartAttemptValidationError {
   error: string;
 }
 
+export async function validateActiveAttemptEnrollment(
+  prisma: PrismaClient,
+  userId: number,
+  examWindowId: number | null | undefined
+): Promise<PartAdvanceError | null> {
+  if (examWindowId == null) return null;
+
+  const inscription = await prisma.inscription.findUnique({
+    where: { userId_examWindowId: { userId, examWindowId } },
+    select: { cancelledAt: true }
+  });
+
+  if (!inscription || inscription.cancelledAt) {
+    return { status: 403, error: "No estás inscrito en esta ventana de examen" };
+  }
+
+  return null;
+}
+
 /**
  * Verifica que el estudiante esté inscrito y que la ventana esté disponible para iniciar el intento.
  * Devuelve null si todo está en orden, o un error {status, error} listo para responder.
@@ -32,7 +51,7 @@ export async function validateAttemptStart(
     }
   });
 
-  if (!inscription) {
+  if (!inscription || inscription.cancelledAt) {
     return { status: 403, error: "No estás inscrito en esta ventana" };
   }
 
@@ -156,7 +175,8 @@ export async function findOrCreateAttempt(
     examId,
     examWindowId: examWindowId ?? null,
     respuestas: {},
-    estado: "en_progreso"
+    estado: "en_progreso",
+    lastActivityAt: new Date()
   };
 
   // Para cada parte: si tiene pool balanceado configurado (cantidadFaciles/Medias/Dificiles),
@@ -252,6 +272,7 @@ export async function evaluateProgrammingTestCases(
         executionTime: result.executionTime
       });
     } catch (error: any) {
+      if (error?.name === 'EjecucionNoDisponibleError') throw error;
       console.error('Error ejecutando test case:', error);
       testResults.push({
         description: testCase.description || 'Test sin descripción',
@@ -334,8 +355,14 @@ export async function prepareProgrammingFinishData(
   const codigoParaEvaluar = mainFile.content || '';
   const updateData: any = { codigoProgramacion: codigoParaEvaluar };
 
-  // Evaluación automática con test cases
-  if (exam.testCases && Array.isArray(exam.testCases) && exam.testCases.length > 0) {
+  // Evaluación automática con test cases. Si la ejecución no está disponible
+  // (producción con EJECUCION_CODIGO=local, ticket #44) no se corren los tests:
+  // el intento queda sin puntaje automático para que el profesor lo corrija a
+  // mano, en vez de ponerle 0 por un problema del servidor.
+  const { ejecucionDisponible } = await import('./codeExecution.service.ts');
+  if (!ejecucionDisponible()) {
+    console.warn(`Corrección automática omitida (ejecución de código no disponible): examen ${attempt.examId}, alumno ${attempt.userId}`);
+  } else if (exam.testCases && Array.isArray(exam.testCases) && exam.testCases.length > 0) {
     // Los datasets de la parte (CSV/TXT) se dejan junto al código del alumno
     // para que open("archivo.csv") funcione igual que durante el examen.
     const datasets = await loadExamDatasets(exam);
@@ -574,6 +601,9 @@ async function loadAttemptForPartTransition(
   if (attempt.userId !== userId) {
     return { error: { status: 403, error: "No autorizado" } as PartAdvanceError };
   }
+
+  const enrollmentError = await validateActiveAttemptEnrollment(prisma, userId, attempt.examWindowId);
+  if (enrollmentError) return { error: enrollmentError };
 
   if (attempt.examWindow) {
     const minutosExtra = attempt.examWindow.sinTiempo ? 0 : await getMinutosExtra(prisma, attempt.examWindow.id, attempt.id);
@@ -871,6 +901,8 @@ export async function saveDraftAnswers(
   if (attempt.userId !== userId) {
     return { error: { status: 403, error: "No autorizado" } as PartAdvanceError };
   }
+  const enrollmentError = await validateActiveAttemptEnrollment(prisma, userId, attempt.examWindowId);
+  if (enrollmentError) return { error: enrollmentError };
   if (attempt.estado !== 'en_progreso' || attempt.partStatus !== 'en_curso') {
     return { error: { status: 400, error: "El intento ya fue finalizado" } as PartAdvanceError };
   }
@@ -910,6 +942,8 @@ export async function getAttemptStatus(
   if (attempt.userId !== userId) {
     return { error: { status: 403, error: "No autorizado" } as PartAdvanceError };
   }
+  const enrollmentError = await validateActiveAttemptEnrollment(prisma, userId, attempt.examWindowId);
+  if (enrollmentError) return { error: enrollmentError };
 
   // Si la ventana venció y el intento quedó en curso, se entrega ahora: así el
   // alumno ve "finalizado" y no un examen cerrado sin entregar.

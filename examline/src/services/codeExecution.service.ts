@@ -1,11 +1,8 @@
-import { exec, execFile, spawn } from 'child_process';
-import { promisify } from 'util';
-import { writeFile, unlink, mkdir, rm } from 'fs/promises';
+import { execFile, spawn } from 'child_process';
+import { writeFile, mkdir, rm } from 'fs/promises';
 import path from 'path';
 import { randomBytes } from 'crypto';
 import os from 'os';
-
-const execAsync = promisify(exec);
 
 interface DatasetFile {
   name: string; // nombre de archivo que el código del alumno espera abrir, ej. "vuelos.csv"
@@ -24,11 +21,6 @@ interface ExecutionResult {
   error: string | null;
   exitCode: number;
   executionTime: number;
-}
-
-interface ValidationResult {
-  valid: boolean;
-  errors: string[];
 }
 
 /** Resultado crudo de correr un proceso del alumno (antes de armar el ExecutionResult). */
@@ -64,6 +56,43 @@ export type ModoEjecucion = 'local' | 'podman' | 'docker';
 export function modoEjecucion(): ModoEjecucion {
   const modo = (process.env.EJECUCION_CODIGO || 'local').trim().toLowerCase();
   return modo === 'podman' || modo === 'docker' ? modo : 'local';
+}
+
+/**
+ * Producción = NODE_ENV=production o corriendo en Render (que define RENDER).
+ * Se mira RENDER además de NODE_ENV para no depender de que alguien se acuerde
+ * de configurar NODE_ENV en el servicio.
+ */
+export function esProduccion(): boolean {
+  return process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER);
+}
+
+/**
+ * En modo 'local' el código del alumno corre como proceso hijo del backend:
+ * mismo usuario, misma máquina, con red y filesystem. Un límite de entorno o de
+ * ulimit no lo aísla: puede leer los secretos del servidor desde
+ * /proc/<pid del backend>/environ, ver los archivos de otras ejecuciones, etc.
+ * (ticket #44). Por eso en producción sólo se permite ejecutar en contenedores.
+ */
+export function ejecucionDisponible(): boolean {
+  return !(esProduccion() && modoEjecucion() === 'local');
+}
+
+export const MENSAJE_EJECUCION_NO_DISPONIBLE =
+  'La ejecución de código no está disponible en este servidor. En producción el código de los ' +
+  'alumnos sólo puede correr en contenedores (EJECUCION_CODIGO=podman o docker); ver sandbox/SETUP.md.';
+
+export class EjecucionNoDisponibleError extends Error {
+  constructor() {
+    super(MENSAJE_EJECUCION_NO_DISPONIBLE);
+    this.name = 'EjecucionNoDisponibleError';
+  }
+}
+
+/** Middleware de Express: responde 503 si la ejecución de código no está disponible. */
+export function requiereEjecucionDisponible(_req: any, res: any, next: any) {
+  if (ejecucionDisponible()) return next();
+  return res.status(503).json({ error: MENSAJE_EJECUCION_NO_DISPONIBLE, code: 'EJECUCION_NO_DISPONIBLE' });
 }
 
 /** Imágenes que construye sandbox/build.sh. */
@@ -128,7 +157,18 @@ export function argumentosContenedor(
  */
 export async function verificarEjecucionCodigo(): Promise<ModoEjecucion> {
   const modo = modoEjecucion();
-  if (modo === 'local') return modo;
+  if (modo === 'local') {
+    if (!ejecucionDisponible()) {
+      // No se corta el arranque: el resto de la plataforma (exámenes de opción
+      // múltiple, ventanas, notas) sigue funcionando; sólo la ejecución de código
+      // responde 503 (ver requiereEjecucionDisponible).
+      console.warn(
+        '⚠️  EJECUCION_CODIGO=local en producción: la ejecución de código de alumnos queda DESHABILITADA. ' +
+        'Configurá EJECUCION_CODIGO=podman o docker en un servidor con contenedores (ver sandbox/SETUP.md).'
+      );
+    }
+    return modo;
+  }
 
   await new Promise<void>((resolve, reject) => {
     execFile(modo, ['image', 'inspect', ...Object.values(IMAGENES_SANDBOX)], { timeout: 20000, windowsHide: true }, (error) => {
@@ -181,6 +221,12 @@ class CodeExecutionService {
   ): Promise<ExecutionResult> {
     const startTime = Date.now();
     const { timeout = 10000, input = '' } = options;
+
+    // Fuera del try: no debe convertirse en un resultado de ejecución con error
+    // (eso se vería como "el código del alumno falló" y le pondría 0).
+    if (!ejecucionDisponible()) {
+      throw new EjecucionNoDisponibleError();
+    }
 
     try {
       if (modoEjecucion() !== 'local' && ['python', 'javascript', 'c'].includes(language)) {
@@ -482,7 +528,7 @@ class CodeExecutionService {
         };
       }
 
-      return this.armarResultado(run, startTime, timeout);
+      return this.armarResultado(run, startTime, presupuesto);
     } finally {
       await this.cleanupExecutionDir(dir);
     }
@@ -561,154 +607,6 @@ rl.on('close', () => {
   }
 
   /**
-   * Valida la sintaxis del código sin ejecutarlo
-   */
-  async validateSyntax(code: string, language: 'python' | 'javascript' | 'c'): Promise<ValidationResult> {
-    try {
-      if (language === 'python') {
-        return await this.validatePythonSyntax(code);
-      } else if (language === 'javascript') {
-        return await this.validateJavaScriptSyntax(code);
-      } else if (language === 'c') {
-        return await this.validateCSyntax(code);
-      } else {
-        return {
-          valid: false,
-          errors: [`Lenguaje no soportado: ${language}`]
-        };
-      }
-    } catch (error: any) {
-      return {
-        valid: false,
-        errors: [error.message]
-      };
-    }
-  }
-
-  /**
-   * Valida sintaxis de Python usando py_compile
-   */
-  private async validatePythonSyntax(code: string): Promise<ValidationResult> {
-    const tempFile = await this.createTempFile(code, '.py');
-
-    try {
-      // Usar py_compile para validar sintaxis
-      const validateScript = `import py_compile; py_compile.compile('${tempFile.replace(/\\/g, '\\\\')}', doraise=True)`;
-      
-      await execAsync(
-        `python -c "${validateScript}"`,
-        {
-          timeout: 5000,
-          windowsHide: true,
-        }
-      );
-
-      return {
-        valid: true,
-        errors: []
-      };
-
-    } catch (error: any) {
-      const errorOutput = error.stderr || error.message;
-      return {
-        valid: false,
-        errors: [errorOutput]
-      };
-
-    } finally {
-      await this.cleanupTempFile(tempFile);
-    }
-  }
-
-  /**
-   * Valida sintaxis de JavaScript usando node --check
-   */
-  private async validateJavaScriptSyntax(code: string): Promise<ValidationResult> {
-    const tempFile = await this.createTempFile(code, '.js');
-
-    try {
-      await execAsync(
-        `node --check "${tempFile}"`,
-        {
-          timeout: 5000,
-          windowsHide: true,
-        }
-      );
-
-      return {
-        valid: true,
-        errors: []
-      };
-
-    } catch (error: any) {
-      const errorOutput = error.stderr || error.message;
-      return {
-        valid: false,
-        errors: [errorOutput]
-      };
-
-    } finally {
-      await this.cleanupTempFile(tempFile);
-    }
-  }
-
-  /**
-   * Valida sintaxis de C usando gcc -fsyntax-only (no genera binario)
-   */
-  private async validateCSyntax(code: string): Promise<ValidationResult> {
-    const tempFile = await this.createTempFile(code, '.c');
-
-    try {
-      await execAsync(
-        `gcc -fsyntax-only "${tempFile}"`,
-        {
-          timeout: 5000,
-          windowsHide: true,
-        }
-      );
-
-      return {
-        valid: true,
-        errors: []
-      };
-
-    } catch (error: any) {
-      const errorOutput = error.stderr || error.message;
-      return {
-        valid: false,
-        errors: [errorOutput]
-      };
-
-    } finally {
-      await this.cleanupTempFile(tempFile);
-    }
-  }
-
-  /**
-   * Crea un archivo temporal con el código
-   */
-  private async createTempFile(code: string, extension: string): Promise<string> {
-    const randomName = randomBytes(16).toString('hex');
-    const fileName = `code_${randomName}${extension}`;
-    const filePath = path.join(this.tempDir, fileName);
-
-    await writeFile(filePath, code, 'utf-8');
-    return filePath;
-  }
-
-  /**
-   * Elimina un archivo temporal
-   */
-  private async cleanupTempFile(filePath: string): Promise<void> {
-    try {
-      await unlink(filePath);
-    } catch (error) {
-      // Ignorar errores al eliminar (el archivo puede no existir)
-      console.warn(`No se pudo eliminar archivo temporal: ${filePath}`);
-    }
-  }
-
-  /**
    * Crea un directorio aislado y único para una ejecución, con el archivo de
    * código y (si corresponde) los datasets al lado, para que el código del
    * alumno pueda abrirlos por nombre relativo (ej. open("archivo.csv")).
@@ -720,6 +618,11 @@ rl.on('close', () => {
     extension: string,
     datasets?: DatasetFile[]
   ): Promise<{ dir: string; codeFile: string }> {
+    const reservedCodeName = `code${extension}`.toLowerCase();
+    if (datasets?.some(dataset => path.basename(dataset.name).toLowerCase() === reservedCodeName)) {
+      throw new Error(`El nombre de dataset "${reservedCodeName}" está reservado para el código del examen`);
+    }
+
     const dir = path.join(this.tempDir, `exec_${randomBytes(16).toString('hex')}`);
     await mkdir(dir, { recursive: true });
 
@@ -770,6 +673,10 @@ rl.on('close', () => {
     passedTests: number;
     score: number;
   }> {
+    if (!ejecucionDisponible()) {
+      throw new EjecucionNoDisponibleError();
+    }
+
     const testResults = [];
     let passedTests = 0;
 
