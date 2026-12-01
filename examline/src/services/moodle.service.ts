@@ -129,7 +129,7 @@ export const buildMoodleEndpoint = (moodleUrl: string): URL => {
 
   const baseUrl = new URL(moodleUrl.trim());
   if (
-    !['http:', 'https:'].includes(baseUrl.protocol) ||
+    baseUrl.protocol !== 'https:' ||
     !baseUrl.hostname ||
     baseUrl.username ||
     baseUrl.password

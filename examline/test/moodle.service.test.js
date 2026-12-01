@@ -13,6 +13,7 @@ describe("Moodle URL validation", () => {
     "https://moodle.example.org/?",
     "https://moodle.example.org/#",
     "https://moodle.example.org/admin?x=1",
+    "http://moodle.example.org",
     "ftp://moodle.example.org",
     "https://user:password@moodle.example.org",
   ])("rejects unsafe or ambiguous base URLs: %s", (moodleUrl) => {
@@ -28,6 +29,8 @@ describe("Moodle URL validation", () => {
     ["192.168.1.1", false],
     ["8.8.8.8", true],
     ["::1", false],
+    ["::ffff:127.0.0.1", false],
+    ["::ffff:169.254.169.254", false],
     ["fc00::1", false],
     ["fe80::1", false],
     ["2001:4860:4860::8888", true],
@@ -36,13 +39,30 @@ describe("Moodle URL validation", () => {
     expect(isPublicIpAddress(address)).toBe(expected);
   });
 
+  it("normalizes alternate IPv4 notation before destination checks", async () => {
+    expect(buildMoodleEndpoint("https://2130706433").hostname).toBe("127.0.0.1");
+
+    const service = new MoodleService();
+    const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+    await expect(
+      service.verifyMoodleConnection({
+        moodleUrl: "https://2130706433",
+        wsToken: "test-token",
+      })
+    ).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining("No se pudo completar la solicitud a Moodle"),
+    });
+    consoleError.mockRestore();
+  });
+
   it("rejects link-local metadata destinations with a generic client error", async () => {
     const service = new MoodleService();
     const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
 
     await expect(
       service.verifyMoodleConnection({
-        moodleUrl: "http://169.254.169.254",
+        moodleUrl: "https://169.254.169.254",
         wsToken: "test-token",
       })
     ).resolves.toEqual({
