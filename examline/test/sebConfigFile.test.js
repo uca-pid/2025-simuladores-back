@@ -39,6 +39,16 @@ describe("temporary SEB config files", () => {
     });
   });
 
+  it("does not allow unauthenticated modification of a stored config", async () => {
+    const response = await request(createApp())
+      .put("/exam-start/file/random-file-id.seb")
+      .send("<plist>modified</plist>");
+
+    expect(response.statusCode).toBe(404);
+    expect(prismaMock.sEBConfigFile.findUnique).not.toHaveBeenCalled();
+    expect(prismaMock.sEBConfigFile.create).not.toHaveBeenCalled();
+  });
+
   it("rejects and removes expired config files", async () => {
     prismaMock.sEBConfigFile.findUnique.mockResolvedValue({
       id: "expired-file-id",

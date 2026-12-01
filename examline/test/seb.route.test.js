@@ -1,5 +1,6 @@
 import request from "supertest";
 import express from "express";
+import crypto from "crypto";
 import ExamStartRoute from "../src/routes/seb.route.ts";
 import {
   buildSEBXml,
@@ -17,7 +18,12 @@ import { getExamForSEBPreview } from "../src/services/exam.service.ts";
 
 jest.mock("../src/middleware/auth.ts", () => ({
   authenticateToken: (req, res, next) => {
-    req.user = { userId: 7, email: "student@example.org", nombre: "Alumno", rol: "student" };
+    req.user = {
+      userId: Number(req.get("x-test-user-id") || 7),
+      email: "student@example.org",
+      nombre: "Alumno",
+      rol: "student",
+    };
     next();
   },
   requireRole: () => (req, res, next) => next(),
@@ -199,6 +205,46 @@ describe("SEB download and exchange error handling", () => {
       }),
     });
     expect(prismaMock.sEBConfigFile.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("stores separate JWT-free configs with one-time codes tied to each student", async () => {
+    prismaMock.exam.findUnique.mockResolvedValue({ id: 12, tipo: "multiple_choice", partes: [] });
+    prismaMock.examWindow.findUnique.mockResolvedValue({ id: 8, examId: 12 });
+    prismaMock.inscription.findUnique.mockResolvedValue({ cancelledAt: null });
+    buildSEBXml.mockImplementation(({ frontUrl }) => `<plist><startURL>${frontUrl}</startURL></plist>`);
+
+    const first = await request(app)
+      .post("/exam-start/download/12/8")
+      .set("x-test-user-id", "7");
+    const second = await request(app)
+      .post("/exam-start/download/12/8")
+      .set("x-test-user-id", "8");
+
+    const [firstParams, secondParams] = buildSEBXml.mock.calls.map(([params]) => params);
+    const [firstConfig, secondConfig] = prismaMock.sEBConfigFile.create.mock.calls.map(([call]) => call.data);
+
+    expect(first.statusCode).toBe(200);
+    expect(second.statusCode).toBe(200);
+    expect(firstConfig.plist).toContain(firstParams.token);
+    expect(secondConfig.plist).toContain(secondParams.token);
+    expect(firstParams.token).toMatch(/^[a-f0-9]{64}$/);
+    expect(secondParams.token).toMatch(/^[a-f0-9]{64}$/);
+    expect(secondParams.token).not.toBe(firstParams.token);
+    expect(firstConfig.plist).not.toMatch(/\beyJ[A-Za-z0-9_-]+\./);
+    expect(secondConfig.plist).not.toMatch(/\beyJ[A-Za-z0-9_-]+\./);
+    expect(generateToken).not.toHaveBeenCalled();
+    expect(prismaMock.sEBExchangeCode.create).toHaveBeenNthCalledWith(1, {
+      data: expect.objectContaining({
+        userId: 7,
+        codeHash: crypto.createHash("sha256").update(firstParams.token).digest("hex"),
+      }),
+    });
+    expect(prismaMock.sEBExchangeCode.create).toHaveBeenNthCalledWith(2, {
+      data: expect.objectContaining({
+        userId: 8,
+        codeHash: crypto.createHash("sha256").update(secondParams.token).digest("hex"),
+      }),
+    });
   });
 
   it("rejects missing and malformed exchange codes", async () => {
