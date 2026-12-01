@@ -15,8 +15,10 @@ import {
   getAttemptStatus,
   validateActiveAttemptEnrollment,
   finalizarSiVencido,
+  esRespuestaCorrecta,
 } from "../services/examAttempt.service.ts";
 import { ocultarSecretosSEB } from "../services/exam.service.ts";
+import { preguntasDelIntento } from "../utils/preguntasDelIntento.ts";
 
 const ALLOWED_ANSWER_FILE_TYPES: Record<string, string> = {
   "application/pdf": ".pdf",
@@ -571,13 +573,21 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
             ...Object.fromEntries(
               Object.entries(parte).filter(([key]) => !["solucionReferencia", "testCases"].includes(key))
             ),
-            preguntas: parte.preguntas.map((pregunta) => {
-              const preguntaSinClaves = Object.fromEntries(
+            // Solo las preguntas que le tocaron (pool sorteado), y para cada una
+            // si la contestó bien, sin revelar cuál era la respuesta correcta (#55)
+            preguntas: preguntasDelIntento(parte.preguntas, attempt.ordenPreguntas).map((pregunta) => {
+              const preguntaSinClaves: Record<string, unknown> = Object.fromEntries(
                 Object.entries(pregunta).filter(([key]) => !["correcta", "correctas"].includes(key))
               );
               if (["short_answer", "numeric"].includes(pregunta.tipo)) {
                 delete preguntaSinClaves.opciones;
               }
+              const respuesta = respuestasLegacy[pregunta.id];
+              preguntaSinClaves.resultadoAlumno = ["essay", "file_upload"].includes(pregunta.tipo)
+                ? "manual"
+                : respuesta === undefined || respuesta === null || respuesta === ""
+                  ? "sin_responder"
+                  : esRespuestaCorrecta(pregunta, respuesta) ? "correcta" : "incorrecta";
               return preguntaSinClaves;
             })
           }))
