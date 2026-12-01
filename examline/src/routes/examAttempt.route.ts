@@ -3,7 +3,7 @@ import { Router, type Request, type Response, type NextFunction } from "express"
 import multer from "multer";
 import { v2 as cloudinary } from "cloudinary";
 import { authenticateToken, requireRole } from "../middleware/auth.ts";
-import { validateSEBRequest } from "../services/sebRequest.service.ts";
+import { validateSEBExamRequest, validateSEBRequest } from "../services/sebRequest.service.ts";
 import {
   validateAttemptStart,
   findOrCreateAttempt,
@@ -460,6 +460,10 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
 
     try {
       const examWindowId = windowId ? parseInt(windowId as string) : null;
+      const sebError = await validateSEBExamRequest(prisma, req, examId, examWindowId);
+      if (sebError) {
+        return res.status(403).json({ error: sebError });
+      }
 
       // Construir where clause manejando null correctamente
       const whereClause: any = {
