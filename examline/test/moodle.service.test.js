@@ -1,6 +1,17 @@
+import { EventEmitter } from "node:events";
+import * as https from "node:https";
 import MoodleService, { buildMoodleEndpoint, isPublicIpAddress } from "../src/services/moodle.service.ts";
 
+jest.mock("node:https", () => ({
+  ...jest.requireActual("node:https"),
+  request: jest.fn(),
+}));
+
 describe("Moodle URL validation", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
   it("builds the fixed endpoint under a Moodle base path", () => {
     const endpoint = buildMoodleEndpoint("https://moodle.example.org/virtual/moodle/");
 
@@ -70,6 +81,63 @@ describe("Moodle URL validation", () => {
       error: "Error conectando con Moodle: No se pudo completar la solicitud a Moodle",
     });
 
+    consoleError.mockRestore();
+  });
+
+  it("does not follow a Moodle redirect to another destination", async () => {
+    const service = new MoodleService();
+    const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+    const request = new EventEmitter();
+    request.end = jest.fn(() => {
+      const response = new EventEmitter();
+      response.statusCode = 302;
+      response.headers = { location: "http://169.254.169.254/latest/meta-data/" };
+      process.nextTick(() => response.emit("end"));
+      responseCallback(response);
+    });
+    request.destroy = jest.fn(error => request.emit("error", error));
+    let responseCallback;
+    const requestSpy = jest.spyOn(https, "request").mockImplementation((_url, _options, callback) => {
+      responseCallback = callback;
+      return request;
+    });
+
+    await expect(
+      service.verifyMoodleConnection({
+        moodleUrl: "https://8.8.8.8",
+        wsToken: "test-token",
+      })
+    ).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining("No se pudo completar la solicitud a Moodle"),
+    });
+
+    expect(requestSpy).toHaveBeenCalledTimes(1);
+    consoleError.mockRestore();
+  });
+
+  it("times out Moodle requests and returns a generic error", async () => {
+    jest.useFakeTimers();
+    const service = new MoodleService();
+    const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+    const request = new EventEmitter();
+    request.end = jest.fn();
+    request.destroy = jest.fn(error => request.emit("error", error));
+    const requestSpy = jest.spyOn(https, "request").mockReturnValue(request);
+
+    const result = service.verifyMoodleConnection({
+      moodleUrl: "https://8.8.8.8",
+      wsToken: "test-token",
+    });
+    await jest.advanceTimersByTimeAsync(10_000);
+
+    await expect(result).resolves.toMatchObject({
+      success: false,
+      error: expect.stringContaining("No se pudo completar la solicitud a Moodle"),
+    });
+    expect(requestSpy).toHaveBeenCalledTimes(1);
+    expect(request.destroy).toHaveBeenCalledWith(expect.objectContaining({ message: "Moodle request timed out" }));
+    jest.useRealTimers();
     consoleError.mockRestore();
   });
 });
