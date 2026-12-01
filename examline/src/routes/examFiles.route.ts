@@ -10,11 +10,15 @@ import {
   saveFile,
   deleteFile,
   saveSubmissionFiles,
+  validarArchivoDelAlumno,
+  verificarCupoDeArchivos,
+  MAX_ARCHIVOS_POR_EXAMEN,
   validateExamOwnerForReferenceSolution,
   getReferenceSolutionFiles,
   saveReferenceSolutionFiles,
   deleteReferenceSolutionFile
 } from '../services/examFiles.service';
+import { parteDeProgramacionEnCurso } from '../services/attemptAccess.service.ts';
 
 const ExamFilesRoute = (prisma: PrismaClient) => {
   const router = Router();
@@ -93,27 +97,50 @@ router.get('/:examId/files/:filename', authenticateToken, async (req, res) => {
   }
 });
 
+// Los alumnos sólo pueden escribir sus archivos mientras rinden la parte de
+// programación actual: intento en_progreso, ventana abierta y parte en_curso
+// (ticket #65). Antes alcanzaba con una inscripción en una ventana "activa",
+// así que se podía editar el código antes del examen y después de entregar.
+// Estos endpoints escriben sólo la versión "manual" (lo que se corrige); la de
+// envío ("submission") tiene su propio endpoint, con el mismo control.
+const verificarEscrituraDelAlumno = async (prisma: PrismaClient, userId: number, userRole: string, examId: number) => {
+  if (userRole !== 'student') return null;
+  const acceso = await parteDeProgramacionEnCurso(prisma, userId, examId);
+  return acceso.error ?? null;
+};
+
 // Crear o actualizar un archivo
 router.post('/:examId/files', authenticateToken, async (req, res) => {
   try {
-    const { examId } = req.params;
-    const { filename, content, version = 'manual' } = req.body; // Agregar version con default 'manual'
+    const examId = parseInt(req.params.examId);
+    const { filename, content, version = 'manual' } = req.body;
     const userId = req.user!.userId;
     const userRole = req.user!.rol;
 
-    if (!filename) {
-      return res.status(400).json({ error: 'Nombre de archivo requerido' });
+    if (isNaN(examId)) {
+      return res.status(400).json({ error: 'ID de examen inválido' });
+    }
+    if (version !== 'manual') {
+      return res.status(400).json({ error: 'Sólo se puede guardar la versión manual' });
+    }
+    const errorArchivo = validarArchivoDelAlumno(filename, content);
+    if (errorArchivo) {
+      return res.status(400).json({ error: errorArchivo });
     }
 
-    // 🔒 Validación de seguridad: verificar que el estudiante esté inscrito
-    const validationError = await validateStudentInscription(prisma, userId, userRole, parseInt(examId));
-    if (validationError) {
-      return res.status(validationError.status).json({ error: validationError.error });
+    const errorAcceso = await verificarEscrituraDelAlumno(prisma, userId, userRole, examId);
+    if (errorAcceso) {
+      return res.status(errorAcceso.status).json({ error: errorAcceso.error, code: errorAcceso.code });
+    }
+
+    const errorCupo = await verificarCupoDeArchivos(prisma, examId, userId, filename);
+    if (errorCupo) {
+      return res.status(400).json({ error: errorCupo });
     }
 
     // Usar upsert para crear o actualizar en una sola operación
     // Esto evita problemas de condición de carrera
-    const file = await saveFile(prisma, parseInt(examId), userId, filename, content, version);
+    const file = await saveFile(prisma, examId, userId, filename, content, 'manual');
 
     res.json(file);
   } catch (error) {
@@ -125,18 +152,25 @@ router.post('/:examId/files', authenticateToken, async (req, res) => {
 // Eliminar un archivo
 router.delete('/:examId/files/:filename', authenticateToken, async (req, res) => {
   try {
-    const { examId, filename } = req.params;
+    const examId = parseInt(req.params.examId);
+    const { filename } = req.params;
     const userId = req.user!.userId;
     const userRole = req.user!.rol;
-    const version = req.query.version || 'manual'; // Obtener versión del query param
+    const version = req.query.version || 'manual';
 
-    // 🔒 Validación de seguridad: verificar que el estudiante esté inscrito
-    const validationError = await validateStudentInscription(prisma, userId, userRole, parseInt(examId));
-    if (validationError) {
-      return res.status(validationError.status).json({ error: validationError.error });
+    if (isNaN(examId)) {
+      return res.status(400).json({ error: 'ID de examen inválido' });
+    }
+    if (version !== 'manual') {
+      return res.status(400).json({ error: 'Sólo se puede eliminar la versión manual' });
     }
 
-    const file = await deleteFile(prisma, parseInt(examId), userId, filename, version as string);
+    const errorAcceso = await verificarEscrituraDelAlumno(prisma, userId, userRole, examId);
+    if (errorAcceso) {
+      return res.status(errorAcceso.status).json({ error: errorAcceso.error, code: errorAcceso.code });
+    }
+
+    const file = await deleteFile(prisma, examId, userId, filename, 'manual');
 
     if (!file) {
       return res.status(404).json({ error: 'Archivo no encontrado' });
@@ -149,7 +183,8 @@ router.delete('/:examId/files/:filename', authenticateToken, async (req, res) =>
   }
 });
 
-// Nuevo endpoint: Guardar múltiples archivos como versión de envío (submission)
+// Guardar el snapshot del editor como versión de envío (submission), incluidos
+// los cambios sin guardar: respaldo para el profesor, no se usa para corregir
 router.post('/:examId/files/submission', authenticateToken, async (req, res) => {
   try {
     const { examId } = req.params;
@@ -160,11 +195,22 @@ router.post('/:examId/files/submission', authenticateToken, async (req, res) => 
     if (!files || !Array.isArray(files)) {
       return res.status(400).json({ error: 'Se requiere un array de archivos' });
     }
+    if (files.length > MAX_ARCHIVOS_POR_EXAMEN) {
+      return res.status(400).json({ error: `No se pueden enviar más de ${MAX_ARCHIVOS_POR_EXAMEN} archivos` });
+    }
+    for (const archivo of files) {
+      const errorArchivo = validarArchivoDelAlumno(archivo?.filename, archivo?.content);
+      if (errorArchivo) {
+        return res.status(400).json({ error: errorArchivo });
+      }
+    }
 
-    // 🔒 Validación de seguridad: verificar que el estudiante esté inscrito
-    const validationError = await validateStudentInscription(prisma, userId, userRole, parseInt(examId));
-    if (validationError) {
-      return res.status(validationError.status).json({ error: validationError.error });
+    // 🔒 Sólo mientras se rinde la parte (ticket #65): el front manda este
+    // snapshot justo antes de cerrar la parte; después de entregar ya no se
+    // puede reescribir
+    const errorAcceso = await verificarEscrituraDelAlumno(prisma, userId, userRole, parseInt(examId));
+    if (errorAcceso) {
+      return res.status(errorAcceso.status).json({ error: errorAcceso.error, code: errorAcceso.code });
     }
 
     // Crear/actualizar todos los archivos con versión "submission"

@@ -225,9 +225,68 @@ export async function deleteFile(
   return file;
 }
 
+// Límites para los archivos que escribe el alumno (ticket #65)
+export const MAX_ARCHIVOS_POR_EXAMEN = 20;
+export const MAX_LARGO_NOMBRE_ARCHIVO = 100;
+// Por debajo del límite de body de express.json() (100 KB) para que el error sea claro
+export const MAX_BYTES_CONTENIDO_ARCHIVO = 64 * 1024;
+
+/**
+ * Valida nombre y contenido de un archivo de código del alumno. Los caracteres
+ * prohibidos son los mismos que ya rechaza el front al crear un archivo, más
+ * caracteres de control y nombres especiales. Devuelve un mensaje para
+ * responder 400, o null si está bien.
+ */
+export function validarArchivoDelAlumno(filename: unknown, content: unknown): string | null {
+  if (typeof filename !== 'string' || filename.trim().length === 0) {
+    return 'Nombre de archivo requerido';
+  }
+  if (filename.length > MAX_LARGO_NOMBRE_ARCHIVO) {
+    return `El nombre de archivo no puede superar los ${MAX_LARGO_NOMBRE_ARCHIVO} caracteres`;
+  }
+  if (/[<>:"/\\|?*\u0000-\u001f]/.test(filename) || filename === '.' || filename === '..') {
+    return 'Nombre de archivo inválido';
+  }
+  if (content !== undefined && content !== null && typeof content !== 'string') {
+    return 'El contenido del archivo debe ser texto';
+  }
+  if (typeof content === 'string' && Buffer.byteLength(content, 'utf8') > MAX_BYTES_CONTENIDO_ARCHIVO) {
+    return `El archivo supera el tamaño máximo (${MAX_BYTES_CONTENIDO_ARCHIVO / 1024} KB)`;
+  }
+  return null;
+}
+
+/**
+ * Si el archivo es nuevo, verifica que el alumno no haya llegado al máximo de
+ * archivos en ese examen. Devuelve un mensaje para responder 400, o null.
+ */
+export async function verificarCupoDeArchivos(
+  prisma: PrismaClient,
+  examId: number,
+  userId: number,
+  filename: string
+): Promise<string | null> {
+  const existente = await prisma.examFile.findFirst({
+    where: { examId, userId, filename, version: 'manual' },
+    select: { id: true }
+  });
+  if (existente) return null;
+
+  const cantidad = await prisma.examFile.count({ where: { examId, userId, version: 'manual' } });
+  if (cantidad >= MAX_ARCHIVOS_POR_EXAMEN) {
+    return `No se pueden tener más de ${MAX_ARCHIVOS_POR_EXAMEN} archivos en el examen`;
+  }
+  return null;
+}
+
 /**
  * Guarda múltiples archivos como versión de envío ("submission") para el usuario
  * autenticado, creando o actualizando cada uno según corresponda.
+ *
+ * La versión de envío es un snapshot de lo que el alumno tenía en el editor al
+ * finalizar, incluidos los cambios sin guardar: sirve como respaldo para que el
+ * profesor la vea si el alumno se olvidó de guardar o tuvo un problema. La
+ * corrección automática usa siempre la versión "manual" (lo guardado).
  */
 export async function saveSubmissionFiles(
   prisma: PrismaClient,
