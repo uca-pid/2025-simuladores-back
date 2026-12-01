@@ -36,9 +36,11 @@ jest.mock("../src/middleware/auth.ts", () => ({
 
 // Mock CodeExecutionService
 jest.mock("../src/services/codeExecution.service.ts", () => {
-  return jest.fn().mockImplementation(() => ({
+  const CodeExecutionService = jest.fn().mockImplementation(() => ({
     executeCode: jest.fn().mockResolvedValue({ output: "", exitCode: 0 }),
   }));
+  // ejecucionDisponible (ticket #44): en los tests la ejecución está disponible
+  return Object.assign(CodeExecutionService, { ejecucionDisponible: () => true });
 });
 
 const app = express();

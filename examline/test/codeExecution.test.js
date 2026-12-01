@@ -25,14 +25,15 @@ jest.mock('../src/middleware/auth', () => ({
 
 // Mock CodeExecutionService
 const mockExecute = jest.fn();
-const mockValidate = jest.fn();
 
-jest.mock('../src/services/codeExecution.service.ts', () => {
-  return jest.fn().mockImplementation(() => ({
+jest.mock('../src/services/codeExecution.service.ts', () => ({
+  __esModule: true,
+  default: jest.fn().mockImplementation(() => ({
     executeCode: mockExecute,
-    validateSyntax: mockValidate,
-  }));
-});
+  })),
+  // El bloqueo de producción (ticket #44) se prueba en ejecucionProduccion.test.js
+  requiereEjecucionDisponible: (req, res, next) => next(),
+}));
 
 const app = express();
 app.use(cors());
@@ -68,17 +69,13 @@ describe('CodeExecutionRoute tests', () => {
     expect(mockExecute).toHaveBeenCalled();
   });
 
-  // ================= POST /validate =================
-  it('POST /validate should return validation result', async () => {
-    mockValidate.mockResolvedValue({ valid: true, errors: [] });
-
+  // ================= POST /validate (eliminado, ticket #45) =================
+  it('POST /validate ya no existe', async () => {
     const res = await request(app)
       .post('/code-execution/validate')
-      .send({ code: 'print("Hello")', language: 'python' });
+      .send({ code: '#include "/proc/self/cwd/.env"', language: 'c' });
 
-    expect(res.statusCode).toBe(200);
-    expect(res.body.valid).toBe(true);
-    expect(mockValidate).toHaveBeenCalled();
+    expect(res.statusCode).toBe(404);
   });
 
   // ================= POST /execute =================

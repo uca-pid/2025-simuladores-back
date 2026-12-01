@@ -13,8 +13,18 @@ import cors from 'cors'; // Importar CORS
 import { createServer } from 'http';
 import addRoutes from './routes'; // Asegúrate de que esta ruta sea correcta
 import { verificarEjecucionCodigo } from './services/codeExecution.service.ts';
+import { verificarSecretoMezcla } from './utils/seededShuffle.ts';
 
 dns.setDefaultResultOrder('ipv4first');
+
+// Sin SHUFFLE_SECRET la mezcla de opciones no se puede generar ni corregir
+// (ticket #54): mejor no arrancar que fallar cuando un alumno abre un examen
+try {
+  verificarSecretoMezcla();
+} catch (error: any) {
+  console.error(`❌ ${error.message}`);
+  process.exit(1);
+}
 
 // Reintenta automáticamente cualquier query que falle por P1001 ("Can't reach
 // database server"): pasa cuando Neon (plan free) suspendió el compute por

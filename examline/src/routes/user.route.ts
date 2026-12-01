@@ -1,11 +1,13 @@
 import { type PrismaClient } from "@prisma/client";
 import { Router } from "express";
-import bcrypt from "bcryptjs";
 import crypto from "crypto";
 import { generateToken, refreshToken } from "../utils/jwt.ts";
 import { authenticateToken, requireRole } from "../middleware/auth.ts";
 import { loginRateLimit, signupRateLimit, forgotPasswordRateLimit } from "../middleware/rateLimit.ts";
 import { sendPasswordResetEmail } from "../utils/email.ts";
+import { hashearPassword, validarFortalezaPassword, verificarPassword } from "../utils/password.ts";
+
+const EMAIL_VALIDO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const UserRoute = (prisma: PrismaClient) => {
   const router = Router();
@@ -39,37 +41,35 @@ const UserRoute = (prisma: PrismaClient) => {
 
 // Registrar usuario
   router.post("/signup", signupRateLimit, async (req, res) => {
-    const { nombre, email, password, rol } = req.body;
+    // El rol NO se toma del body: el registro público siempre crea alumnos.
+    // Los profesores se dan de alta con `npm run promote-professor -- <email>`
+    // (scripts/promoteProfessor.ts). Antes se aceptaba rol: "professor" del
+    // body, y cualquiera podía crearse una cuenta de profesor (ticket #47).
+    const { nombre, email, password } = req.body;
 
     try {
-      // 🔒 Bloquear explícitamente system
-      if (rol === "system") {
-        return res.status(403).json({
-          error: "No se puede crear un usuario system",
-        });
+      if (typeof nombre !== "string" || !nombre.trim() || typeof email !== "string" || !EMAIL_VALIDO.test(email)) {
+        return res.status(400).json({ error: "Nombre y email válidos son requeridos." });
       }
-
-      // ✅ Solo roles permitidos
-      const allowedRoles = ["student", "professor"] as const;
-
-      const finalRole = allowedRoles.includes(rol)
-        ? rol
-        : "student"; // default seguro
+      const errorPassword = validarFortalezaPassword(password);
+      if (errorPassword) {
+        return res.status(400).json({ error: errorPassword });
+      }
 
       const existingUser = await prisma.user.findUnique({ where: { email } });
       if (existingUser) {
         return res.status(400).json({ error: "El email ya está registrado." });
       }
 
-      // Password sigue como lo tenés hoy (doble hash)
-      const doubleHashedPassword = await bcrypt.hash(password, 10);
+      // La contraseña llega tal cual (por HTTPS) y se hashea sólo acá (ver utils/password.ts)
+      const doubleHashedPassword = await hashearPassword(password);
 
       const user = await prisma.user.create({
         data: {
           nombre,
           email,
           password: doubleHashedPassword,
-          rol: finalRole,
+          rol: "student",
         },
         select: { id: true, nombre: true, email: true, rol: true },
       });
@@ -96,13 +96,18 @@ router.post('/login', loginRateLimit, async (req, res) => {
 
     const passwordToCompare = user ? user.password : dummyHash;
 
-    const isPasswordCorrect = await bcrypt.compare(password, passwordToCompare);
+    // Acepta el formato nuevo y el viejo (SHA-256 del front) y migra al nuevo
+    const verificacion = await verificarPassword(password, user ? user.email : String(email ?? ''), passwordToCompare);
 
     // ❌ NO diferenciar si el email existe o no
-    if (!user || !isPasswordCorrect) {
+    if (!user || !verificacion.ok) {
       return res.status(401).json({
         error: 'Credenciales inválidas',
       });
+    }
+
+    if (verificacion.necesitaRehash) {
+      await prisma.user.update({ where: { id: user.id }, data: { password: await hashearPassword(password) } });
     }
 
     const tokenPayload = {
@@ -165,8 +170,9 @@ router.post('/login', loginRateLimit, async (req, res) => {
     const { password, email } = req.body;
 
     try {
-      if (!password) {
-        return res.status(400).json({ error: 'Debe ingresar una nueva contraseña.' });
+      const errorPassword = validarFortalezaPassword(password);
+      if (errorPassword) {
+        return res.status(400).json({ error: errorPassword });
       }
       if (!email || typeof email !== 'string') {
         return res.status(400).json({ error: 'Ingresá tu email para confirmar el cambio.' });
@@ -186,7 +192,7 @@ router.post('/login', loginRateLimit, async (req, res) => {
         return res.status(400).json({ error: 'El email no corresponde a este link de recuperación.' });
       }
 
-      const doubleHashedPassword = await bcrypt.hash(password, 10);
+      const doubleHashedPassword = await hashearPassword(password);
 
       await prisma.user.update({
         where: { id: user.id },
@@ -211,13 +217,31 @@ router.post('/login', loginRateLimit, async (req, res) => {
         return res.status(401).json({ error: 'Usuario no autenticado' });
       }
 
-      // Generate a new token with the same user data
-      const newToken = refreshToken(req.user);
+      // Releer el usuario desde la base en vez de reusar el payload decodificado
+      // del JWT viejo (que trae exp/iat/iss y, si un usuario fue borrado o
+      // cambió de rol, datos desactualizados).
+      const user = await prisma.user.findUnique({
+        where: { id: req.user.userId },
+        select: { id: true, nombre: true, email: true, rol: true },
+      });
+
+      if (!user) {
+        return res.status(401).json({ error: 'Usuario no encontrado' });
+      }
+
+      const tokenPayload = {
+        userId: user.id,
+        email: user.email,
+        nombre: user.nombre,
+        rol: user.rol,
+      };
+
+      const newToken = refreshToken(tokenPayload);
 
       res.json({
         message: 'Token renovado exitosamente',
         token: newToken,
-        user: req.user,
+        user: tokenPayload,
       });
     } catch (error) {
       console.error('Error al renovar token:', error);
@@ -270,14 +294,18 @@ router.post('/login', loginRateLimit, async (req, res) => {
         return res.status(400).json({ error: 'Debe ingresar la contraseña actual para cambiarla' });
       }
 
-      // Both passwords come client-side hashed, compare with stored double-hashed password
-      const isCurrentPasswordCorrect = await bcrypt.compare(currentPassword, user.password);
-      if (!isCurrentPasswordCorrect) {
+      // La contraseña actual puede estar todavía en el formato viejo (ver utils/password.ts)
+      const verificacion = await verificarPassword(currentPassword, user.email, user.password);
+      if (!verificacion.ok) {
         return res.status(400).json({ error: 'Contraseña actual incorrecta' });
       }
 
-      // Password is already client-side hashed, now hash it again with bcrypt
-      dataToUpdate.password = await bcrypt.hash(password, 10);
+      const errorPassword = validarFortalezaPassword(password);
+      if (errorPassword) {
+        return res.status(400).json({ error: errorPassword });
+      }
+
+      dataToUpdate.password = await hashearPassword(password);
     }
 
     const updatedUser = await prisma.user.update({
