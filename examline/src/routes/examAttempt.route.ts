@@ -431,10 +431,27 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         whereClause.examWindowId = null;
       }
 
-      const attempt = await prisma.examAttempt.findFirst({
+      const found = await prisma.examAttempt.findFirst({
         where: whereClause,
-        select: { id: true, estado: true }
+        select: {
+          id: true,
+          estado: true,
+          calificacionManual: true,
+          examWindow: { select: { notasPublicadas: true } }
+        }
       });
+
+      // La nota del profesor sólo viaja cuando la ventana tiene las notas publicadas
+      // (la tarjeta del alumno la muestra; el resto del intento no se expone).
+      const attempt = found && {
+        id: found.id,
+        estado: found.estado,
+        ...(found.estado === "finalizado" &&
+        found.examWindow?.notasPublicadas === true &&
+        found.calificacionManual !== null
+          ? { calificacionManual: found.calificacionManual }
+          : {})
+      };
 
       if (process.env.NODE_ENV !== "production") {
         console.info(`[exam-attempt check] hasAttempt=${Boolean(attempt)} state=${attempt?.estado ?? "none"}`);
