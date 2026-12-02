@@ -39,6 +39,37 @@ describe("SEB enforcement for student attempt status", () => {
     prismaMock.examAttempt.findFirst.mockResolvedValue({
       id: 24,
       estado: "finalizado",
+      calificacionManual: 70,
+      examWindow: { notasPublicadas: false },
+    });
+
+    const response = await request(app).get("/exam-attempts/check/42?windowId=9");
+
+    expect(response.statusCode).toBe(200);
+    // Sin notas publicadas, la nota no viaja.
+    expect(response.body).toEqual({
+      hasAttempt: true,
+      attempt: { id: 24, estado: "finalizado" },
+    });
+    expect(prismaMock.examAttempt.findFirst).toHaveBeenCalledWith({
+      where: { userId: 7, examId: 42, examWindowId: 9 },
+      select: {
+        id: true,
+        estado: true,
+        calificacionManual: true,
+        examWindow: { select: { notasPublicadas: true } },
+      },
+    });
+    expect(prismaMock.exam.findUnique).not.toHaveBeenCalled();
+    expect(prismaMock.examWindow.findUnique).not.toHaveBeenCalled();
+  });
+
+  it("includes only the professor's grade once the window has published grades", async () => {
+    prismaMock.examAttempt.findFirst.mockResolvedValue({
+      id: 24,
+      estado: "finalizado",
+      calificacionManual: 72.5,
+      examWindow: { notasPublicadas: true },
     });
 
     const response = await request(app).get("/exam-attempts/check/42?windowId=9");
@@ -46,14 +77,8 @@ describe("SEB enforcement for student attempt status", () => {
     expect(response.statusCode).toBe(200);
     expect(response.body).toEqual({
       hasAttempt: true,
-      attempt: { id: 24, estado: "finalizado" },
+      attempt: { id: 24, estado: "finalizado", calificacionManual: 72.5 },
     });
-    expect(prismaMock.examAttempt.findFirst).toHaveBeenCalledWith({
-      where: { userId: 7, examId: 42, examWindowId: 9 },
-      select: { id: true, estado: true },
-    });
-    expect(prismaMock.exam.findUnique).not.toHaveBeenCalled();
-    expect(prismaMock.examWindow.findUnique).not.toHaveBeenCalled();
   });
 
   it("rejects malformed exam and window IDs without looking up an attempt", async () => {

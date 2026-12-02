@@ -1174,6 +1174,19 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
         return res.status(403).json({ error: "No autorizado para modificar esta ventana" });
       }
 
+      // Sólo se publica con todos los intentos finalizados ya calificados:
+      // el alumno ve la nota del profesor, no la automática.
+      if (notasPublicadas) {
+        const sinCalificar = await prisma.examAttempt.count({
+          where: { examWindowId: windowId, estado: 'finalizado', calificacionManual: null }
+        });
+        if (sinCalificar > 0) {
+          return res.status(400).json({
+            error: `Hay ${sinCalificar} intento${sinCalificar === 1 ? '' : 's'} sin calificar. Corregilos antes de publicar las notas.`
+          });
+        }
+      }
+
       // Actualizar estado de publicación de notas
       const updatedWindow = await prisma.examWindow.update({
         where: { id: windowId },
