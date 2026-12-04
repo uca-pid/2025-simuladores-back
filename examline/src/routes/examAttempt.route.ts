@@ -663,7 +663,8 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       const attempts = await prisma.examAttempt.findMany({
         where: {
           examWindowId: windowId,
-          estado: "finalizado"
+          estado: "finalizado",
+          user: { inscripciones: { some: { examWindowId: windowId, cancelledAt: null } } }
         },
         include: {
           user: {

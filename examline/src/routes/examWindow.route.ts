@@ -1183,7 +1183,12 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
       // el alumno ve la nota del profesor, no la automática.
       if (notasPublicadas) {
         const sinCalificar = await prisma.examAttempt.count({
-          where: { examWindowId: windowId, estado: 'finalizado', calificacionManual: null }
+          where: {
+            examWindowId: windowId,
+            estado: 'finalizado',
+            calificacionManual: null,
+            user: { inscripciones: { some: { examWindowId: windowId, cancelledAt: null } } }
+          }
         });
         if (sinCalificar > 0) {
           return res.status(400).json({

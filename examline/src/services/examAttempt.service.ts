@@ -1078,7 +1078,12 @@ export async function closeExamWindow(prisma: PrismaClient, windowId: number) {
  */
 export async function finalizarIntentosEnCurso(prisma: PrismaClient, windowId: number) {
   const intentosEnCurso = await prisma.examAttempt.findMany({
-    where: { examWindowId: windowId, estado: 'en_progreso' },
+    where: {
+      examWindowId: windowId,
+      estado: 'en_progreso',
+      // los dados de baja no se finalizan
+      user: { inscripciones: { some: { examWindowId: windowId, cancelledAt: null } } }
+    },
     select: { id: true }
   });
 

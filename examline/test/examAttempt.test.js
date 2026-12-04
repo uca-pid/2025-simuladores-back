@@ -697,7 +697,7 @@ describe("updateWindowStatuses", () => {
 
     expect(prisma.examWindow.update).toHaveBeenCalledWith({ where: { id: 7 }, data: { estado: "finalizada" } });
     expect(prisma.examAttempt.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { examWindowId: 7, estado: "en_progreso" } })
+      expect.objectContaining({ where: expect.objectContaining({ examWindowId: 7, estado: "en_progreso" }) })
     );
     expect(prisma.examAttempt.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 5, estado: "en_progreso" }, data: expect.objectContaining({ estado: "finalizado" }) })
@@ -768,6 +768,17 @@ describe("nota final con varias partes", () => {
 
     const { data } = prisma.examAttempt.updateMany.mock.calls[0][0];
     expect(data.puntaje).toBeCloseTo(33.33, 2);
+  });
+
+  it("el cierre no finaliza intentos de alumnos dados de baja", async () => {
+    const { finalizarIntentosEnCurso } = await import("../src/services/examAttempt.service.ts");
+    const prisma = { examAttempt: { findMany: jest.fn().mockResolvedValue([]) } };
+
+    await finalizarIntentosEnCurso(prisma, 7);
+
+    expect(prisma.examAttempt.findMany.mock.calls[0][0].where.user).toEqual({
+      inscripciones: { some: { examWindowId: 7, cancelledAt: null } },
+    });
   });
 });
 
