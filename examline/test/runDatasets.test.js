@@ -24,11 +24,16 @@ jest.mock('../src/services/codeExecution.service.ts', () => ({
 }));
 
 // Cada parte "tiene" un dataset con su id en el nombre, para ver cuáles se cargaron
-jest.mock('../src/services/exam.service.ts', () => ({
-  loadExamDatasets: jest.fn(async (parte) => [{ name: `parte${parte.id}.csv`, content: 'x' }]),
-}));
+jest.mock('../src/services/exam.service.ts', () => {
+  class DatasetFaltanteError extends Error {}
+  return {
+    DatasetFaltanteError,
+    loadExamDatasets: jest.fn(async (parte) => [{ name: `parte${parte.id}.csv`, content: 'x' }]),
+  };
+});
 
 const CodeExecutionRoute = require('../src/routes/codeExecution.route.ts').default;
+const { DatasetFaltanteError, loadExamDatasets } = require('../src/services/exam.service.ts');
 
 const PROFESORA_A = { userId: 10, rol: 'professor' };
 const PROFESOR_B = { userId: 20, rol: 'professor' };
@@ -150,6 +155,14 @@ describe('Alumnos (ticket #56)', () => {
     );
     const res = await run({ examId: EXAMEN.id });
     expect(res.statusCode).toBe(403);
+  });
+
+  it('si falta un dataset de la parte responde con el error y no ejecuta', async () => {
+    loadExamDatasets.mockRejectedValueOnce(new DatasetFaltanteError('No se pudo cargar el dataset "d.csv" del examen.'));
+    const res = await run({ examId: EXAMEN.id });
+    expect(res.statusCode).toBe(409);
+    expect(res.body.error).toMatch(/d\.csv/);
+    expect(mockExecute).not.toHaveBeenCalled();
   });
 
   it('sin examId puede ejecutar, pero sin datasets', async () => {

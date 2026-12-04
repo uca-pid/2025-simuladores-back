@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { PrismaClient } from '@prisma/client';
 import { authenticateToken, requireRole } from '../middleware/auth';
 import CodeExecutionService, { requiereEjecucionDisponible } from '../services/codeExecution.service.ts';
-import { loadExamDatasets } from '../services/exam.service.ts';
+import { DatasetFaltanteError, loadExamDatasets } from '../services/exam.service.ts';
 import { validateSEBExamRequest } from '../services/sebRequest.service.ts';
 import { parteDeProgramacionEnCurso } from '../services/attemptAccess.service.ts';
 
@@ -96,6 +96,9 @@ const CodeExecutionRoute = (prisma: PrismaClient) => {
       });
 
     } catch (error: any) {
+      if (error instanceof DatasetFaltanteError) {
+        return res.status(409).json({ error: error.message });
+      }
       console.error('Error ejecutando código:', error);
       return res.status(500).json({
         error: 'Error interno al ejecutar código',
@@ -240,6 +243,9 @@ const CodeExecutionRoute = (prisma: PrismaClient) => {
       });
 
     } catch (error: any) {
+      if (error instanceof DatasetFaltanteError) {
+        return res.status(409).json({ error: error.message });
+      }
       console.error('Error ejecutando código:', error);
       return res.status(500).json({
         error: 'Error interno al ejecutar código',

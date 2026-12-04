@@ -1,5 +1,5 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
-import { loadExamDatasets } from "./exam.service.ts";
+import { DatasetFaltanteError, loadExamDatasets } from "./exam.service.ts";
 import { isWindowOpenForAttempts } from "./examWindow.service.ts";
 import { getMinutosExtra, finConExtension } from "./examTimeExtension.service.ts";
 import { traducirRespuestaAlumno } from "../utils/ofuscacionOpciones.ts";
@@ -365,16 +365,26 @@ export async function prepareProgrammingFinishData(
   } else if (exam.testCases && Array.isArray(exam.testCases) && exam.testCases.length > 0) {
     // Los datasets de la parte (CSV/TXT) se dejan junto al código del alumno
     // para que open("archivo.csv") funcione igual que durante el examen.
-    const datasets = await loadExamDatasets(exam);
-    const { puntaje, testResults } = await evaluateProgrammingTestCases(
-      codigoParaEvaluar,
-      exam.lenguajeProgramacion as string,
-      exam.testCases as any[],
-      datasets
-    );
+    // Si falta un dataset, el intento queda sin puntaje automático para que lo
+    // corrija el profesor, en vez de sacar 0 por correr sin el archivo.
+    let datasets;
+    try {
+      datasets = await loadExamDatasets(exam);
+    } catch (error) {
+      if (!(error instanceof DatasetFaltanteError)) throw error;
+      console.warn(`Corrección automática omitida (${error.message}): examen ${attempt.examId}, alumno ${attempt.userId}`);
+    }
+    if (datasets) {
+      const { puntaje, testResults } = await evaluateProgrammingTestCases(
+        codigoParaEvaluar,
+        exam.lenguajeProgramacion as string,
+        exam.testCases as any[],
+        datasets
+      );
 
-    updateData.puntaje = puntaje;
-    updateData.testResults = testResults;
+      updateData.puntaje = puntaje;
+      updateData.testResults = testResults;
+    }
   }
 
   return { updateData };
