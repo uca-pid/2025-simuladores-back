@@ -57,7 +57,7 @@ describe("SEB settings synchronization", () => {
     }));
   });
 
-  it("synchronizes the exam and its windows when SEB changes without a part-mode update", async () => {
+  it("enables SEB only on the edited window and keeps the others as they were", async () => {
     const response = await request(app)
       .put("/exam-windows/4")
       .send({ usaSEB: true });
@@ -69,11 +69,31 @@ describe("SEB settings synchronization", () => {
     });
     expect(prismaMock.examWindow.updateMany).toHaveBeenCalledWith({
       where: { examId: 10 },
-      data: { usaSEB: true },
+      data: {},
     });
     expect(response.body.usaSEB).toBe(true);
     expect(response.body.sebQuitPassword).toHaveLength(32);
     expect(response.body.sebSettingsPassword).toHaveLength(32);
+  });
+
+  it("keeps SEB of the edited window when the request does not send usaSEB", async () => {
+    prismaMock.examWindow.findFirst.mockResolvedValueOnce({
+      id: 4,
+      examId: 10,
+      usaSEB: false,
+      sebQuitUrl: "",
+      sebQuitPassword: "",
+      sebSettingsPassword: "",
+      exam: { usaSEB: true },
+    });
+
+    const response = await request(app)
+      .put("/exam-windows/4")
+      .send({ nombre: "Recuperatorio" });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body.usaSEB).toBe(false);
+    expect(response.body).not.toHaveProperty("sebQuitPassword");
   });
 
   it("repairs legacy weak exit and settings passwords when SEB is enabled", async () => {

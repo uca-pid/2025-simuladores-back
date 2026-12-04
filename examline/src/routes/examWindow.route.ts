@@ -625,7 +625,7 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
 
       const usaSEBEnabled = usaSEB !== undefined
         ? Boolean(usaSEB)
-        : Boolean(existingWindow.exam.usaSEB);
+        : Boolean(existingWindow.usaSEB);
       updateData.usaSEB = usaSEBEnabled;
       if (usaSEBEnabled) {
         if (!existingWindow.sebQuitUrl && !submittedSEBSettings.sebQuitUrl) {
@@ -654,9 +654,12 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
         where: { id: existingWindow.examId },
         data: examSEBData,
       });
+      // usaSEB y las contraseñas son de cada ventana; a las demás solo se
+      // les pasa la configuración compartida
+      const { usaSEB: _usaSEB, ...sharedSEBData } = examSEBData;
       await prisma.examWindow.updateMany({
         where: { examId: existingWindow.examId },
-        data: examSEBData,
+        data: sharedSEBData,
       });
 
       if (modoAvanceParte !== undefined) {

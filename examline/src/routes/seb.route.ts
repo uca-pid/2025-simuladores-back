@@ -69,6 +69,9 @@ const ExamStartRoute = (prisma: PrismaClient) => {
     if (examWindow.examId !== exam.id) {
       return res.status(403).json({ error: "La ventana no corresponde a este examen" })
     }
+    if (!examWindow.usaSEB) {
+      return res.status(400).json({ error: "Esta ventana no usa Safe Exam Browser" })
+    }
 
     const inscription = await prisma.inscription.findUnique({
       where: {
