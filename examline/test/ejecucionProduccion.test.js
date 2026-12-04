@@ -20,10 +20,12 @@ const CodeExecutionRoute = require('../src/routes/codeExecution.route.ts').defau
 
 const ENTORNO_ORIGINAL = { ...process.env };
 
-function configurar({ nodeEnv, render, modo }) {
+function configurar({ nodeEnv, render, modo, permitirEnHost = 'si' }) {
   if (nodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = nodeEnv;
   if (render === undefined) delete process.env.RENDER; else process.env.RENDER = render;
   if (modo === undefined) delete process.env.EJECUCION_CODIGO; else process.env.EJECUCION_CODIGO = modo;
+  if (permitirEnHost === null) delete process.env.PERMITIR_EJECUCION_EN_HOST;
+  else process.env.PERMITIR_EJECUCION_EN_HOST = permitirEnHost;
 }
 
 afterEach(() => {
@@ -43,6 +45,20 @@ describe('ejecucionDisponible (ticket #44)', () => {
 
   it('en Render (variable RENDER) queda deshabilitada aunque falte NODE_ENV', () => {
     configurar({ nodeEnv: undefined, render: 'true', modo: undefined });
+    expect(ejecucionDisponible()).toBe(false);
+  });
+
+  it('variantes de NODE_ENV de producción también la deshabilitan', () => {
+    for (const nodeEnv of ['prod', 'Production', ' production ']) {
+      configurar({ nodeEnv, modo: 'local' });
+      expect(ejecucionDisponible()).toBe(false);
+    }
+  });
+
+  it('sin PERMITIR_EJECUCION_EN_HOST=si el modo local queda deshabilitado (ticket #92)', () => {
+    configurar({ nodeEnv: undefined, modo: undefined, permitirEnHost: null });
+    expect(ejecucionDisponible()).toBe(false);
+    configurar({ nodeEnv: undefined, render: '', modo: 'local', permitirEnHost: 'no' });
     expect(ejecucionDisponible()).toBe(false);
   });
 
