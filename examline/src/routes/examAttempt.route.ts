@@ -126,7 +126,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       const enrollmentError = await validateActiveAttemptEnrollment(prisma, userId, attempt.examWindowId);
       if (enrollmentError) return res.status(enrollmentError.status).json({ error: enrollmentError.error });
 
-      const error = attempt.exam.usaSEB || attempt.examWindow?.usaSEB
+      const error = (attempt.examWindow ? attempt.examWindow.usaSEB : attempt.exam.usaSEB)
         ? await validateSEBRequest(prisma, req, attempt.examId, attempt.examWindowId)
         : null;
       if (error) return res.status(403).json({ error });
@@ -187,7 +187,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
             return res.status(409).json({ error: "El intento ya fue finalizado" });
           }
 
-          const sebError = attempt.exam.usaSEB || attempt.examWindow?.usaSEB
+          const sebError = (attempt.examWindow ? attempt.examWindow.usaSEB : attempt.exam.usaSEB)
             ? await validateSEBRequest(prisma, req, attempt.examId, attempt.examWindowId)
             : null;
           if (sebError) return res.status(403).json({ error: sebError });
@@ -234,14 +234,13 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       }
 
       const examWindow = await prisma.examWindow.findUnique({
-        where: { id: parsedExamWindowId },
-        include: { exam: { select: { usaSEB: true } } }
+        where: { id: parsedExamWindowId }
       });
       if (!examWindow) {
         return res.status(404).json({ error: "Ventana de examen no encontrada" });
       }
 
-      const sebError = examWindow.usaSEB || examWindow.exam.usaSEB
+      const sebError = examWindow.usaSEB
         ? await validateSEBRequest(prisma, req, parsedExamId, parsedExamWindowId)
         : null;
       if (sebError) {
