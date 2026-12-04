@@ -60,6 +60,14 @@ const prisma = new PrismaClient({ adapter }).$extends({
 const app = express();
 const httpServer = createServer(app);
 
+// Detrás de un proxy (Render, balanceador de AWS) la IP del alumno llega en
+// X-Forwarded-For. TRUST_PROXY es la cantidad de proxies delante del backend;
+// sin la variable no se confía en ninguno.
+const trustProxy = Number(process.env.TRUST_PROXY || 0);
+if (Number.isInteger(trustProxy) && trustProxy > 0) {
+  app.set('trust proxy', trustProxy);
+}
+
 // Espera a que la base de datos esté disponible antes de aceptar tráfico.
 // Neon (plan free) suspende el compute cuando está inactivo; la primera
 // conexión después de eso tarda unos segundos en "despertarlo".
