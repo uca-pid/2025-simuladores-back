@@ -12,6 +12,7 @@ import {
 } from "../services/examWindow.service.ts";
 import {
   closeExamWindow,
+  finalizarIntentosEnCurso,
   getStudentsWaitingNextPart,
   enableNextPartForStudents,
 } from "../services/examAttempt.service.ts";
@@ -681,6 +682,10 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
           }
         }
       });
+
+      if (estado === 'finalizada' && existingWindow.estado !== 'finalizada') {
+        await finalizarIntentosEnCurso(prisma, windowId);
+      }
 
       res.json(updatedWindow);
     } catch (error: any) {
