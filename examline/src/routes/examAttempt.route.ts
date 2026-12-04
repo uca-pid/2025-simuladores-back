@@ -77,25 +77,31 @@ function matchesAnswerFileSignature(buffer: Buffer, mimeType: string): boolean {
   }
 }
 
+// Campos del intento que se le devuelven al alumno (sin notas)
+const STUDENT_ATTEMPT_FIELDS = [
+  "id",
+  "userId",
+  "examId",
+  "examWindowId",
+  "startedAt",
+  "lastActivityAt",
+  "finishedAt",
+  "ordenPreguntas",
+  "codigoProgramacion",
+  "estado",
+  "currentPartIndex",
+  "partStatus",
+  "partesHabilitadas",
+  "respuestasBorrador",
+] as const;
+
 const ExamAttemptRoute = (prisma: PrismaClient) => {
   const router = Router();
-  const redactStudentResultFields = <T extends {
-    puntaje?: unknown;
-    testResults?: unknown;
-    calificacionManual?: unknown;
-    comentariosCorreccion?: unknown;
-    corregidoPor?: unknown;
-    corregidoAt?: unknown;
-  }>(attempt: T) => {
-    const {
-      puntaje: _puntaje,
-      testResults: _testResults,
-      calificacionManual: _calificacionManual,
-      comentariosCorreccion: _comentariosCorreccion,
-      corregidoPor: _corregidoPor,
-      corregidoAt: _corregidoAt,
-      ...studentAttempt
-    } = attempt;
+  const redactStudentResultFields = (attempt: Record<string, unknown>) => {
+    const studentAttempt: Record<string, unknown> = {};
+    for (const field of STUDENT_ATTEMPT_FIELDS) {
+      if (field in attempt) studentAttempt[field] = attempt[field];
+    }
     return studentAttempt;
   };
 
