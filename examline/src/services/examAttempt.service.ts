@@ -900,7 +900,7 @@ export async function saveDraftAnswers(
   userId: number,
   respuestas: any
 ) {
-  const attempt = await prisma.examAttempt.findUnique({ where: { id: attemptId } });
+  const attempt = await prisma.examAttempt.findUnique({ where: { id: attemptId }, include: { examWindow: true } });
 
   if (!attempt) {
     return { error: { status: 404, error: "Intento no encontrado" } as PartAdvanceError };
@@ -912,6 +912,12 @@ export async function saveDraftAnswers(
   if (enrollmentError) return { error: enrollmentError };
   if (attempt.estado !== 'en_progreso' || attempt.partStatus !== 'en_curso') {
     return { error: { status: 400, error: "El intento ya fue finalizado" } as PartAdvanceError };
+  }
+  if (attempt.examWindow) {
+    const minutosExtra = attempt.examWindow.sinTiempo ? 0 : await getMinutosExtra(prisma, attempt.examWindow.id, attempt.id);
+    if (!isWindowOpenForAttempts(attempt.examWindow, minutosExtra)) {
+      return { error: { status: 403, error: "El examen no está disponible en este momento" } as PartAdvanceError };
+    }
   }
   if (!respuestas || typeof respuestas !== 'object' || Array.isArray(respuestas)) {
     return { error: { status: 400, error: "Formato de respuestas inválido" } as PartAdvanceError };

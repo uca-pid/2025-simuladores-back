@@ -263,6 +263,27 @@ describe("ExamAttemptRoute", () => {
     expect(prismaMock.examAttempt.update).not.toHaveBeenCalled();
   });
 
+  it("rejects draft answers after the student's time is over", async () => {
+    prismaMock.examAttempt.findUnique.mockResolvedValue({
+      id: 1,
+      userId: 1,
+      examWindowId: 1,
+      estado: "en_progreso",
+      partStatus: "en_curso",
+      examWindow: {
+        id: 1, activa: true, sinTiempo: false, estado: "en_curso",
+        fechaInicio: new Date(Date.now() - 2 * 60 * 60 * 1000), duracion: 60,
+      },
+    });
+    prismaMock.inscription.findUnique.mockResolvedValue({ cancelledAt: null });
+    prismaMock.examTimeExtension.findMany.mockResolvedValue([]);
+
+    const result = await saveDraftAnswers(prismaMock, 1, 1, { 1: 0 });
+
+    expect(result.error).toMatchObject({ status: 403 });
+    expect(prismaMock.examAttempt.update).not.toHaveBeenCalled();
+  });
+
   describe("PUT /exam-attempts/:attemptId/manual-grade", () => {
     it.each(["-1", "101", "not-a-number", "80abc", "0x10"])("rejects invalid grades: %s", async grade => {
       const response = await request(app)
