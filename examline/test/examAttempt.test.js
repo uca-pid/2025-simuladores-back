@@ -705,6 +705,10 @@ describe("updateWindowStatuses", () => {
   });
 });
 
+// Ventana abierta en la que está inscripto el alumno de los tests de advancePart
+const ventanaSinTiempo = { id: 7, activa: true, sinTiempo: true, estado: "en_curso" };
+const inscripcionActiva = { findUnique: jest.fn().mockResolvedValue({ cancelledAt: null }) };
+
 describe("nota final con varias partes", () => {
   it("calcularPuntajeFinal promedia todas las partes", async () => {
     const { calcularPuntajeFinal } = await import("../src/services/examAttempt.service.ts");
@@ -732,13 +736,15 @@ describe("nota final con varias partes", () => {
           .mockResolvedValueOnce({
             id: 5, userId: 1, examId: 1, estado: "en_progreso", partStatus: "en_curso",
             currentPartIndex: 2, puntaje: 0, puntajesPartes: { 0: 100, 1: 0 },
-            examWindow: null, exam: { partes },
+            examWindowId: 7, examWindow: ventanaSinTiempo, exam: { partes },
           })
           .mockResolvedValueOnce({ id: 5, userId: 1, examId: 1, ordenPreguntas: null }),
         update: jest.fn(({ data }) => Promise.resolve({ id: 5, ...data })),
       },
       examPart: { findUnique: jest.fn().mockResolvedValue(partes[2]) },
       respuestaEstudiante: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
+
+      inscription: inscripcionActiva,
     };
 
     const result = await advancePart(prisma, 5, 1, { respuestas: { 30: "Londres" } });
@@ -796,13 +802,15 @@ describe("advancePart con pool sorteado", () => {
           .mockResolvedValueOnce({
             id: 5, userId: 1, examId: 1, estado: "en_progreso", partStatus: "en_curso",
             currentPartIndex: 0, puntaje: null, puntajesPartes: null, ordenPreguntas: [4, 2],
-            examWindow: null, exam: { partes },
+            examWindowId: 7, examWindow: ventanaSinTiempo, exam: { partes },
           })
           .mockResolvedValueOnce({ id: 5, userId: 1, examId: 1, ordenPreguntas: [4, 2] }),
         update: jest.fn(({ data }) => Promise.resolve({ id: 5, ...data })),
       },
       examPart: { findUnique: jest.fn().mockResolvedValue(partes[0]) },
       respuestaEstudiante: { createMany: jest.fn().mockResolvedValue({ count: 2 }) },
+
+      inscription: inscripcionActiva,
     };
 
     const result = await advancePart(prisma, 5, 1, { respuestas: { 4: "respuesta", 2: "otra" } });
@@ -818,15 +826,40 @@ describe("advancePart con pool sorteado", () => {
       examAttempt: {
         findUnique: jest.fn().mockResolvedValue({
           id: 5, userId: 1, examId: 1, estado: "en_progreso", partStatus: "en_curso",
-          currentPartIndex: 0, ordenPreguntas: [3, 1], examWindow: null,
+          currentPartIndex: 0, ordenPreguntas: [3, 1], examWindowId: 7, examWindow: ventanaSinTiempo,
           exam: { partes: [{ id: 10, tipo: "multiple_choice", preguntas }] },
         }),
       },
+
+      inscription: inscripcionActiva,
     };
 
     const result = await advancePart(prisma, 5, 1, { respuestas: { 3: "solo una" } });
 
     expect(result.error.status).toBe(400);
+  });
+});
+
+describe("intentos viejos sin ventana (ticket #93)", () => {
+  it("no se pueden avanzar ni continuar", async () => {
+    const { advancePart, continueToNextPart } = await import("../src/services/examAttempt.service.ts");
+    const prisma = {
+      examAttempt: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 5, userId: 1, examId: 1, estado: "en_progreso", partStatus: "en_curso",
+          currentPartIndex: 0, examWindowId: null, examWindow: null,
+          exam: { partes: [{ id: 10, tipo: "multiple_choice", preguntas: [] }] },
+        }),
+        update: jest.fn(),
+      },
+    };
+
+    const avance = await advancePart(prisma, 5, 1, {});
+    const continuar = await continueToNextPart(prisma, 5, 1);
+
+    expect(avance.error.status).toBe(403);
+    expect(continuar.error.status).toBe(403);
+    expect(prisma.examAttempt.update).not.toHaveBeenCalled();
   });
 });
 

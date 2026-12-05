@@ -619,14 +619,18 @@ async function loadAttemptForPartTransition(
     return { error: { status: 403, error: "No autorizado" } as PartAdvanceError };
   }
 
+  // Desde #52 no se crean intentos sin ventana; los viejos no se pueden seguir
+  // avanzando porque no hay inscripción ni horario contra los cuales validarlos
+  if (!attempt.examWindow) {
+    return { error: { status: 403, error: "Este intento no pertenece a ninguna ventana de examen" } as PartAdvanceError };
+  }
+
   const enrollmentError = await validateActiveAttemptEnrollment(prisma, userId, attempt.examWindowId);
   if (enrollmentError) return { error: enrollmentError };
 
-  if (attempt.examWindow) {
-    const minutosExtra = attempt.examWindow.sinTiempo ? 0 : await getMinutosExtra(prisma, attempt.examWindow.id, attempt.id);
-    if (!isWindowOpenForAttempts(attempt.examWindow, minutosExtra)) {
-      return { error: { status: 403, error: "El examen no está disponible en este momento" } as PartAdvanceError };
-    }
+  const minutosExtra = attempt.examWindow.sinTiempo ? 0 : await getMinutosExtra(prisma, attempt.examWindow.id, attempt.id);
+  if (!isWindowOpenForAttempts(attempt.examWindow, minutosExtra)) {
+    return { error: { status: 403, error: "El examen no está disponible en este momento" } as PartAdvanceError };
   }
 
   return { attempt };
