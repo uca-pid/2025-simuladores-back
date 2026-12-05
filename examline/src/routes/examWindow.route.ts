@@ -1182,6 +1182,12 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
         return res.status(403).json({ error: "No autorizado para modificar esta ventana" });
       }
 
+      // Con la ventana abierta, quien ya entregó vería su corrección mientras
+      // otros todavía rinden (#86)
+      if (notasPublicadas && examWindow.estado !== 'finalizada') {
+        return res.status(400).json({ error: "Solo se pueden publicar las notas cuando la ventana está finalizada" });
+      }
+
       // Sólo se publica con todos los intentos finalizados ya calificados:
       // el alumno ve la nota del profesor, no la automática.
       if (notasPublicadas) {

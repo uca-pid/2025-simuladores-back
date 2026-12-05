@@ -1,0 +1,102 @@
+// test/publicarNotas.test.js
+//
+// Ticket #86: no se pueden publicar las notas con la ventana abierta, y los
+// resultados no mandan el orden de la base de matching ni de fill_in_blank.
+import request from "supertest";
+import express from "express";
+import ExamWindowRoute from "../src/routes/examWindow.route";
+import ExamAttemptRoute from "../src/routes/examAttempt.route";
+
+jest.mock("../src/middleware/auth.ts", () => ({
+  authenticateToken: (req, res, next) => {
+    req.user = { userId: 2, rol: "professor" };
+    next();
+  },
+  requireRole: () => (req, res, next) => next(),
+}));
+
+const prismaMock = {
+  examWindow: {
+    findUnique: jest.fn(),
+    update: jest.fn(),
+  },
+  examAttempt: {
+    findUnique: jest.fn(),
+    count: jest.fn(),
+  },
+  inscription: {
+    findUnique: jest.fn(),
+  },
+};
+
+const app = express();
+app.use(express.json());
+app.use("/exam-windows", ExamWindowRoute(prismaMock));
+app.use("/exam-attempts", ExamAttemptRoute(prismaMock));
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  prismaMock.examAttempt.count.mockResolvedValue(0);
+  prismaMock.examWindow.update.mockImplementation(({ data }) => Promise.resolve({ id: 7, ...data }));
+  prismaMock.inscription.findUnique.mockResolvedValue({ cancelledAt: null });
+});
+
+describe("PUT /exam-windows/:windowId/publicar-notas", () => {
+  const ventana = (estado) => ({ id: 7, estado, exam: { profesorId: 2 } });
+
+  it("no publica con la ventana en curso", async () => {
+    prismaMock.examWindow.findUnique.mockResolvedValue(ventana("en_curso"));
+
+    const res = await request(app).put("/exam-windows/7/publicar-notas").send({ notasPublicadas: true });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body.error).toMatch(/finalizada/);
+    expect(prismaMock.examWindow.update).not.toHaveBeenCalled();
+  });
+
+  it("publica con la ventana finalizada", async () => {
+    prismaMock.examWindow.findUnique.mockResolvedValue(ventana("finalizada"));
+
+    const res = await request(app).put("/exam-windows/7/publicar-notas").send({ notasPublicadas: true });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.notasPublicadas).toBe(true);
+  });
+
+  it("se pueden ocultar las notas aunque la ventana siga abierta", async () => {
+    prismaMock.examWindow.findUnique.mockResolvedValue(ventana("en_curso"));
+
+    const res = await request(app).put("/exam-windows/7/publicar-notas").send({ notasPublicadas: false });
+
+    expect(res.statusCode).toBe(200);
+  });
+});
+
+describe("GET /exam-attempts/:attemptId/results", () => {
+  it("no manda las opciones de matching ni de fill_in_blank", async () => {
+    prismaMock.examAttempt.findUnique.mockResolvedValue({
+      id: 1, userId: 2, examId: 1, examWindowId: 7, estado: "finalizado", puntaje: 50,
+      exam: {
+        partes: [{
+          id: 1,
+          tipo: "multiple_choice",
+          preguntas: [
+            { id: 1, tipo: "matching", opciones: ["Perro|Guau", "Gato|Miau"], correcta: null, correctas: null },
+            { id: 2, tipo: "fill_in_blank", opciones: ["correcta", "distractor"], correcta: 1, correctas: null },
+            { id: 3, tipo: "multiple_choice", opciones: ["A", "B"], correcta: 1, correctas: null },
+          ],
+        }],
+      },
+      examWindow: { id: 7, nombre: "Ventana", fechaInicio: null, notasPublicadas: true },
+      respuestas: [],
+    });
+
+    const res = await request(app).get("/exam-attempts/1/results");
+
+    expect(res.statusCode).toBe(200);
+    const [matching, fillInBlank, multipleChoice] = res.body.exam.partes[0].preguntas;
+    expect(matching).not.toHaveProperty("opciones");
+    expect(fillInBlank).not.toHaveProperty("opciones");
+    expect(multipleChoice.opciones).toEqual(["A", "B"]);
+  });
+});

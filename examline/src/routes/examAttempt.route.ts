@@ -601,7 +601,10 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
               const preguntaSinClaves: Record<string, unknown> = Object.fromEntries(
                 Object.entries(pregunta).filter(([key]) => !["correcta", "correctas"].includes(key))
               );
-              if (["short_answer", "numeric"].includes(pregunta.tipo)) {
+              // En matching el orden de la base muestra las parejas y en
+              // fill_in_blank las correctas van primero (#86): esas opciones no
+              // se mandan, igual que las de short_answer y numeric
+              if (["short_answer", "numeric", "matching", "fill_in_blank"].includes(pregunta.tipo)) {
                 delete preguntaSinClaves.opciones;
               }
               const respuesta = respuestasLegacy[pregunta.id];
