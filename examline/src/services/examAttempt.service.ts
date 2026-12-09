@@ -759,37 +759,48 @@ export async function advancePart(
   puntajesPartes[attempt.currentPartIndex] = typeof partScore === 'number' ? partScore : null;
 
   if (!isLastPart) {
-    const updated = await prisma.examAttempt.update({
-      where: { id: attemptId },
-      data: {
-        partStatus: 'esperando_continuar',
-        respuestasBorrador: Prisma.DbNull,
-        puntajesPartes,
-        ...(partUpdateData.codigoProgramacion ? { codigoProgramacion: partUpdateData.codigoProgramacion } : {}),
-        ...(partScore !== undefined ? { puntaje: partScore } : {})
-      }
+    const updated = await actualizarSiNoCambio(prisma, attempt, {
+      partStatus: 'esperando_continuar',
+      respuestasBorrador: Prisma.DbNull,
+      puntajesPartes,
+      ...(partUpdateData.codigoProgramacion ? { codigoProgramacion: partUpdateData.codigoProgramacion } : {}),
+      ...(partScore !== undefined ? { puntaje: partScore } : {})
     });
+    if (!updated) return { error: { status: 409, error: "El intento cambió mientras tanto, recargá la página" } as PartAdvanceError };
     return { attempt: updated };
   }
 
   // Última parte: finalizar el intento completo con el promedio de todas las partes.
   const finalScore = calcularPuntajeFinal(puntajesPartes, partes.length);
 
-  const updated = await prisma.examAttempt.update({
-    where: { id: attemptId },
-    data: {
-      estado: 'finalizado',
-      partStatus: 'finalizada',
-      finishedAt: new Date(),
-      respuestasBorrador: Prisma.DbNull,
-      puntajesPartes,
-      ...(partUpdateData.codigoProgramacion ? { codigoProgramacion: partUpdateData.codigoProgramacion } : {}),
-      ...(partUpdateData.testResults ? { testResults: partUpdateData.testResults } : {}),
-      ...(finalScore !== undefined ? { puntaje: finalScore } : {})
-    }
+  const updated = await actualizarSiNoCambio(prisma, attempt, {
+    estado: 'finalizado',
+    partStatus: 'finalizada',
+    finishedAt: new Date(),
+    respuestasBorrador: Prisma.DbNull,
+    puntajesPartes,
+    ...(partUpdateData.codigoProgramacion ? { codigoProgramacion: partUpdateData.codigoProgramacion } : {}),
+    ...(partUpdateData.testResults ? { testResults: partUpdateData.testResults } : {}),
+    ...(finalScore !== undefined ? { puntaje: finalScore } : {})
   });
+  if (!updated) return { error: { status: 409, error: "El intento cambió mientras tanto, recargá la página" } as PartAdvanceError };
 
   return { attempt: updated };
+}
+
+// Actualiza el intento sólo si sigue como se leyó: con dos pedidos al mismo
+// tiempo, sólo uno cierra o avanza la parte (#96)
+async function actualizarSiNoCambio(
+  prisma: PrismaClient,
+  attempt: { id: number; currentPartIndex: number; partStatus: string },
+  data: Prisma.ExamAttemptUpdateManyMutationInput
+) {
+  const { count } = await prisma.examAttempt.updateMany({
+    where: { id: attempt.id, estado: 'en_progreso', currentPartIndex: attempt.currentPartIndex, partStatus: attempt.partStatus },
+    data
+  });
+  if (count !== 1) return null;
+  return prisma.examAttempt.findUnique({ where: { id: attempt.id } });
 }
 
 /**
@@ -832,13 +843,11 @@ export async function continueToNextPart(
     }
   }
 
-  const updated = await prisma.examAttempt.update({
-    where: { id: attemptId },
-    data: {
-      currentPartIndex: nextIndex,
-      partStatus: 'en_curso'
-    }
+  const updated = await actualizarSiNoCambio(prisma, attempt, {
+    currentPartIndex: nextIndex,
+    partStatus: 'en_curso'
   });
+  if (!updated) return { error: { status: 409, error: "El intento cambió mientras tanto, recargá la página" } as PartAdvanceError };
 
   return { attempt: updated };
 }

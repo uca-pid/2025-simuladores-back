@@ -722,6 +722,31 @@ describe("nota final con varias partes", () => {
     expect(calcularPuntajeFinal({ 0: null }, 1)).toBeUndefined();
   });
 
+  it("si otro pedido ya cerró la parte, advancePart no la vuelve a cerrar", async () => {
+    const { advancePart } = await import("../src/services/examAttempt.service.ts");
+    const partes = [{ id: 10, tipo: "multiple_choice", orden: 1, preguntas: [] }];
+    const prisma = {
+      examAttempt: {
+        findUnique: jest.fn()
+          .mockResolvedValueOnce({
+            id: 5, userId: 1, examId: 1, estado: "en_progreso", partStatus: "en_curso",
+            currentPartIndex: 0, puntaje: null, puntajesPartes: null,
+            examWindowId: 7, examWindow: ventanaSinTiempo, exam: { partes },
+          })
+          .mockResolvedValueOnce({ id: 5, userId: 1, examId: 1, ordenPreguntas: null }),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      },
+      examPart: { findUnique: jest.fn().mockResolvedValue(partes[0]) },
+      respuestaEstudiante: { createMany: jest.fn().mockResolvedValue({ count: 0 }) },
+      inscription: inscripcionActiva,
+    };
+
+    const result = await advancePart(prisma, 5, 1, { respuestas: {} });
+
+    expect(result.error).toMatchObject({ status: 409 });
+    expect(prisma.examAttempt.updateMany.mock.calls[0][0].where).toMatchObject({ id: 5, partStatus: "en_curso", currentPartIndex: 0 });
+  });
+
   it("advancePart en la última de 3 partes (100/0/0) deja 33,3", async () => {
     const { advancePart } = await import("../src/services/examAttempt.service.ts");
     const pregunta = { id: 30, tipo: "short_answer", opciones: ["Paris"], correcta: null, puntos: 1 };
@@ -738,8 +763,9 @@ describe("nota final con varias partes", () => {
             currentPartIndex: 2, puntaje: 0, puntajesPartes: { 0: 100, 1: 0 },
             examWindowId: 7, examWindow: ventanaSinTiempo, exam: { partes },
           })
-          .mockResolvedValueOnce({ id: 5, userId: 1, examId: 1, ordenPreguntas: null }),
-        update: jest.fn(({ data }) => Promise.resolve({ id: 5, ...data })),
+          .mockResolvedValueOnce({ id: 5, userId: 1, examId: 1, ordenPreguntas: null })
+          .mockImplementationOnce(() => Promise.resolve({ id: 5, ...prisma.examAttempt.updateMany.mock.calls[0][0].data })),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       examPart: { findUnique: jest.fn().mockResolvedValue(partes[2]) },
       respuestaEstudiante: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
@@ -804,8 +830,9 @@ describe("advancePart con pool sorteado", () => {
             currentPartIndex: 0, puntaje: null, puntajesPartes: null, ordenPreguntas: [4, 2],
             examWindowId: 7, examWindow: ventanaSinTiempo, exam: { partes },
           })
-          .mockResolvedValueOnce({ id: 5, userId: 1, examId: 1, ordenPreguntas: [4, 2] }),
-        update: jest.fn(({ data }) => Promise.resolve({ id: 5, ...data })),
+          .mockResolvedValueOnce({ id: 5, userId: 1, examId: 1, ordenPreguntas: [4, 2] })
+          .mockImplementationOnce(() => Promise.resolve({ id: 5, ...prisma.examAttempt.updateMany.mock.calls[0][0].data })),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
       examPart: { findUnique: jest.fn().mockResolvedValue(partes[0]) },
       respuestaEstudiante: { createMany: jest.fn().mockResolvedValue({ count: 2 }) },
