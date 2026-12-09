@@ -210,8 +210,10 @@ const ExamStartRoute = (prisma: PrismaClient) => {
       rol: user.rol,
       sebExchangeCodeId: exchange.id,
     })
+    // La misma quitURL del .seb, para que el front pueda cerrar SEB (#74)
+    const sebSettings = await getExamWindowSEBSettings(prisma, exchange.examWindowId)
     res.setHeader("Cache-Control", "no-store")
-    res.json({ token, user })
+    res.json({ token, user, quitUrl: sebSettings?.quitUrl ?? null })
     if (process.env.NODE_ENV !== "production") {
       console.info("[SEB exchange] accepted")
     }

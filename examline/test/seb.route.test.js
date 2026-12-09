@@ -371,7 +371,7 @@ describe("SEB download and exchange error handling", () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.headers["cache-control"]).toBe("no-store");
-    expect(response.body).toEqual({ token: "student-session-token", user });
+    expect(response.body).toEqual({ token: "student-session-token", user, quitUrl: "https://exam.example.org/quit" });
     expect(generateToken).toHaveBeenCalledWith(expect.objectContaining({
       userId: 7,
       sebExchangeCodeId: 33,
