@@ -57,6 +57,7 @@ const prismaMock = {
   },
   sEBExchangeCode: {
     create: jest.fn(),
+    deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     findUnique: jest.fn(),
     updateMany: jest.fn(),
   },
@@ -161,9 +162,20 @@ describe("SEB download and exchange error handling", () => {
     expect(prismaMock.inscription.findUnique).not.toHaveBeenCalled();
   });
 
+  it("does not build a .seb for a window without SEB", async () => {
+    prismaMock.exam.findUnique.mockResolvedValue({ id: 12, tipo: "multiple_choice", partes: [] });
+    prismaMock.examWindow.findUnique.mockResolvedValue({ id: 8, examId: 12, usaSEB: false });
+
+    const response = await request(app).post("/exam-start/download/12/8");
+
+    expect(response.statusCode).toBe(400);
+    expect(response.body.error).toMatch(/no usa Safe Exam Browser/);
+    expect(getExamWindowSEBSettings).not.toHaveBeenCalled();
+  });
+
   it("rejects students without an active inscription", async () => {
     prismaMock.exam.findUnique.mockResolvedValue({ id: 12, tipo: "multiple_choice", partes: [] });
-    prismaMock.examWindow.findUnique.mockResolvedValue({ id: 8, examId: 12 });
+    prismaMock.examWindow.findUnique.mockResolvedValue({ id: 8, examId: 12, usaSEB: true });
     prismaMock.inscription.findUnique.mockResolvedValue({ cancelledAt: new Date() });
 
     const response = await request(app).post("/exam-start/download/12/8");
@@ -175,7 +187,7 @@ describe("SEB download and exchange error handling", () => {
 
   it("returns a clear server error when the saved SEB configuration is missing", async () => {
     prismaMock.exam.findUnique.mockResolvedValue({ id: 12, tipo: "multiple_choice", partes: [] });
-    prismaMock.examWindow.findUnique.mockResolvedValue({ id: 8, examId: 12 });
+    prismaMock.examWindow.findUnique.mockResolvedValue({ id: 8, examId: 12, usaSEB: true });
     prismaMock.inscription.findUnique.mockResolvedValue({ cancelledAt: null });
     getExamWindowSEBSettings.mockResolvedValue(null);
 
@@ -187,7 +199,7 @@ describe("SEB download and exchange error handling", () => {
 
   it("creates a one-time exchange code and returns both SEB links", async () => {
     prismaMock.exam.findUnique.mockResolvedValue({ id: 12, tipo: "multiple_choice", partes: [] });
-    prismaMock.examWindow.findUnique.mockResolvedValue({ id: 8, examId: 12 });
+    prismaMock.examWindow.findUnique.mockResolvedValue({ id: 8, examId: 12, usaSEB: true });
     prismaMock.inscription.findUnique.mockResolvedValue({ cancelledAt: null });
 
     const response = await request(app).post("/exam-start/download/12/8");
@@ -204,12 +216,15 @@ describe("SEB download and exchange error handling", () => {
         codeHash: expect.stringMatching(/^[a-f0-9]{64}$/),
       }),
     });
+    expect(prismaMock.sEBExchangeCode.deleteMany).toHaveBeenCalledWith({
+      where: { expiresAt: { lt: expect.any(Date) } },
+    });
     expect(prismaMock.sEBConfigFile.create).toHaveBeenCalledTimes(1);
   });
 
   it("stores separate JWT-free configs with one-time codes tied to each student", async () => {
     prismaMock.exam.findUnique.mockResolvedValue({ id: 12, tipo: "multiple_choice", partes: [] });
-    prismaMock.examWindow.findUnique.mockResolvedValue({ id: 8, examId: 12 });
+    prismaMock.examWindow.findUnique.mockResolvedValue({ id: 8, examId: 12, usaSEB: true });
     prismaMock.inscription.findUnique.mockResolvedValue({ cancelledAt: null });
     buildSEBXml.mockImplementation(({ frontUrl }) => `<plist><startURL>${frontUrl}</startURL></plist>`);
 
@@ -360,7 +375,7 @@ describe("SEB download and exchange error handling", () => {
 
     expect(response.statusCode).toBe(200);
     expect(response.headers["cache-control"]).toBe("no-store");
-    expect(response.body).toEqual({ token: "student-session-token", user });
+    expect(response.body).toEqual({ token: "student-session-token", user, quitUrl: "https://exam.example.org/quit" });
     expect(generateToken).toHaveBeenCalledWith(expect.objectContaining({
       userId: 7,
       sebExchangeCodeId: 33,

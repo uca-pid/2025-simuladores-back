@@ -12,6 +12,7 @@ import {
 } from "../services/examWindow.service.ts";
 import {
   closeExamWindow,
+  finalizarIntentosEnCurso,
   getStudentsWaitingNextPart,
   enableNextPartForStudents,
 } from "../services/examAttempt.service.ts";
@@ -624,7 +625,7 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
 
       const usaSEBEnabled = usaSEB !== undefined
         ? Boolean(usaSEB)
-        : Boolean(existingWindow.exam.usaSEB);
+        : Boolean(existingWindow.usaSEB);
       updateData.usaSEB = usaSEBEnabled;
       if (usaSEBEnabled) {
         if (!existingWindow.sebQuitUrl && !submittedSEBSettings.sebQuitUrl) {
@@ -653,9 +654,12 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
         where: { id: existingWindow.examId },
         data: examSEBData,
       });
+      // usaSEB y las contraseñas son de cada ventana; a las demás solo se
+      // les pasa la configuración compartida
+      const { usaSEB: _usaSEB, ...sharedSEBData } = examSEBData;
       await prisma.examWindow.updateMany({
         where: { examId: existingWindow.examId },
-        data: examSEBData,
+        data: sharedSEBData,
       });
 
       if (modoAvanceParte !== undefined) {
@@ -681,6 +685,10 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
           }
         }
       });
+
+      if (estado === 'finalizada' && existingWindow.estado !== 'finalizada') {
+        await finalizarIntentosEnCurso(prisma, windowId);
+      }
 
       res.json(updatedWindow);
     } catch (error: any) {
@@ -1174,11 +1182,22 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
         return res.status(403).json({ error: "No autorizado para modificar esta ventana" });
       }
 
+      // Con la ventana abierta, quien ya entregó vería su corrección mientras
+      // otros todavía rinden (#86)
+      if (notasPublicadas && examWindow.estado !== 'finalizada') {
+        return res.status(400).json({ error: "Solo se pueden publicar las notas cuando la ventana está finalizada" });
+      }
+
       // Sólo se publica con todos los intentos finalizados ya calificados:
       // el alumno ve la nota del profesor, no la automática.
       if (notasPublicadas) {
         const sinCalificar = await prisma.examAttempt.count({
-          where: { examWindowId: windowId, estado: 'finalizado', calificacionManual: null }
+          where: {
+            examWindowId: windowId,
+            estado: 'finalizado',
+            calificacionManual: null,
+            user: { inscripciones: { some: { examWindowId: windowId, cancelledAt: null } } }
+          }
         });
         if (sinCalificar > 0) {
           return res.status(400).json({

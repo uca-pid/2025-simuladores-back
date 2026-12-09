@@ -93,4 +93,26 @@ describe("student attempt score privacy", () => {
     expect(response.body).not.toHaveProperty("puntaje");
     expect(response.body).not.toHaveProperty("testResults");
   });
+
+  it("does not return part scores when advancing or continuing a part", async () => {
+    prisma.examAttempt.findUnique.mockResolvedValue(nonSEBAttempt);
+    const attempt = {
+      id: 8,
+      estado: "en_progreso",
+      partStatus: "esperando_continuar",
+      puntaje: 100,
+      puntajesPartes: { 0: 100 },
+    };
+    attemptService.advancePart.mockResolvedValue({ attempt });
+    attemptService.continueToNextPart.mockResolvedValue({ attempt });
+
+    const advance = await request(app).post("/exam-attempts/8/advance-part").send({});
+    const cont = await request(app).post("/exam-attempts/8/continue-part").send({});
+
+    expect(advance.statusCode).toBe(200);
+    expect(advance.body).not.toHaveProperty("puntajesPartes");
+    expect(advance.body.partStatus).toBe("esperando_continuar");
+    expect(cont.statusCode).toBe(200);
+    expect(cont.body).not.toHaveProperty("puntajesPartes");
+  });
 });

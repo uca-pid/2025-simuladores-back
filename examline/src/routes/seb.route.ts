@@ -69,6 +69,9 @@ const ExamStartRoute = (prisma: PrismaClient) => {
     if (examWindow.examId !== exam.id) {
       return res.status(403).json({ error: "La ventana no corresponde a este examen" })
     }
+    if (!examWindow.usaSEB) {
+      return res.status(400).json({ error: "Esta ventana no usa Safe Exam Browser" })
+    }
 
     const inscription = await prisma.inscription.findUnique({
       where: {
@@ -121,6 +124,11 @@ const ExamStartRoute = (prisma: PrismaClient) => {
         expiresAt: new Date(Date.now() + 10 * 60 * 1000),
       }
     })
+    // Los códigos viejos ya no sirven: se borran los de más de una semana. Los
+    // recientes no, porque la sesión de SEB los sigue consultando (#98)
+    await prisma.sEBExchangeCode.deleteMany({
+      where: { expiresAt: { lt: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) } }
+    }).catch((error) => console.error("Error borrando códigos de SEB viejos:", error))
 
     const fileName = `examen_${examId}_${windowId}_${crypto.randomUUID()}.seb`
     const fileId = crypto.randomBytes(32).toString("hex")
@@ -182,7 +190,7 @@ const ExamStartRoute = (prisma: PrismaClient) => {
 
     const user = await prisma.user.findUnique({
       where: { id: exchange.userId },
-      select: { id: true, email: true, nombre: true, rol: true },
+      select: { id: true, email: true, nombre: true, rol: true, tokenVersion: true },
     })
     if (!user || user.rol !== "student") {
       return res.status(403).json({ error: "Usuario no válido para esta sesión" })
@@ -206,9 +214,14 @@ const ExamStartRoute = (prisma: PrismaClient) => {
       nombre: user.nombre,
       rol: user.rol,
       sebExchangeCodeId: exchange.id,
+      tokenVersion: user.tokenVersion,
+      sesionDesde: Math.floor(Date.now() / 1000),
     })
+    // La misma quitURL del .seb, para que el front pueda cerrar SEB (#74)
+    const sebSettings = await getExamWindowSEBSettings(prisma, exchange.examWindowId)
     res.setHeader("Cache-Control", "no-store")
-    res.json({ token, user })
+    const { tokenVersion: _tokenVersion, ...datosUsuario } = user
+    res.json({ token, user: datosUsuario, quitUrl: sebSettings?.quitUrl ?? null })
     if (process.env.NODE_ENV !== "production") {
       console.info("[SEB exchange] accepted")
     }

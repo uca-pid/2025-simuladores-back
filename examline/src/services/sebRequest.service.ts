@@ -54,6 +54,15 @@ export async function validateSEBExamRequest(
     });
     if (exchange?.examId === examId) windowId = exchange.examWindowId;
   }
+  // Sin ventana en el request, se usa la del intento del alumno
+  if (!windowId) {
+    const attempt = await prisma.examAttempt.findFirst({
+      where: { userId: req.user.userId, examId },
+      orderBy: { startedAt: "desc" },
+      select: { examWindowId: true }
+    });
+    windowId = attempt?.examWindowId ?? null;
+  }
 
   const [exam, window] = await Promise.all([
     prisma.exam.findUnique({
@@ -65,13 +74,12 @@ export async function validateSEBExamRequest(
           where: { id: windowId },
           select: { id: true, examId: true, usaSEB: true }
         })
-      : prisma.examWindow.findFirst({
-          where: { examId, usaSEB: true },
-          select: { id: true, examId: true, usaSEB: true }
-        })
+      : null
   ]);
 
-  if (!exam?.usaSEB && !window?.usaSEB) return null;
+  // SEB es por ventana; Exam.usaSEB solo cuenta para intentos sin ventana
+  const usaSEB = window ? window.usaSEB : exam?.usaSEB;
+  if (!usaSEB) return null;
   if (!window || window.examId !== examId) {
     return "Este examen debe iniciarse desde su ventana con Safe Exam Browser";
   }

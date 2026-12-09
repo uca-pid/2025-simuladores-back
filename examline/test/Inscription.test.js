@@ -16,7 +16,10 @@ const prismaMock = {
     findMany: jest.fn(),
     create: jest.fn(),
     update: jest.fn(),
+    count: jest.fn().mockResolvedValue(0),
   },
+  $queryRaw: jest.fn(),
+  $transaction: jest.fn((fn) => fn(prismaMock)),
 };
 
 // Mock authentication middleware
@@ -103,6 +106,22 @@ describe('InscriptionRoute tests', () => {
 
     expect(res.statusCode).toBe(201);
     expect(res.body.id).toBe(1);
+  });
+
+  it('POST / no inscribe si el cupo se llenó mientras tanto', async () => {
+    prismaMock.examWindow.findUnique.mockResolvedValue({ id: 1, examId: 1, activa: true, estado: 'programada', sinTiempo: true, inscripciones: [], cupoMaximo: 1 });
+    prismaMock.inscription.findFirst.mockResolvedValue(null);
+    prismaMock.inscription.findUnique.mockResolvedValue(null);
+    prismaMock.inscription.count.mockResolvedValueOnce(1);
+
+    const res = await request(app)
+      .post('/inscriptions')
+      .send({ examWindowId: 1 });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.body.error).toMatch(/cupo/);
+    expect(prismaMock.$queryRaw).toHaveBeenCalled();
+    expect(prismaMock.inscription.create).not.toHaveBeenCalled();
   });
 
   // ================= GET /mis-inscripciones =================

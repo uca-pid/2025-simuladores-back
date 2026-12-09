@@ -214,6 +214,16 @@ export async function getExamWindowSEBSettings(
   });
 }
 
+// El front sale de SEB navegando a esta URL y el navegador le agrega la barra
+// final a "http://host", así que en el .seb tiene que quedar igual (#74)
+function normalizarQuitUrl(url: string) {
+  try {
+    return new URL(url).href;
+  } catch {
+    return url;
+  }
+}
+
 /**
  * Arma la configuración de SEB a partir de los campos seb* de una ventana: la
  * guardada en la base, o la del formulario sin guardar (al probar la
@@ -266,7 +276,7 @@ export function sebSettingsDesde(fuente: Record<string, any>): ExamWindowSEBSett
     allowUploads: bool(fuente.sebAllowUploads, false),
 
     // URLs y contraseñas
-    quitUrl: texto(fuente.sebQuitUrl, defaultQuitUrl),
+    quitUrl: normalizarQuitUrl(texto(fuente.sebQuitUrl, defaultQuitUrl)),
     quitPassword: passwordSeguro(fuente.sebQuitPassword),
     settingsPassword: passwordSeguro(fuente.sebSettingsPassword),
 

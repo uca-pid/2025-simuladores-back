@@ -17,7 +17,14 @@ export interface JWTPayload {
   nombre: string;
   rol: string;
   sebExchangeCodeId?: string;
+  // Versión de sesión del usuario: si cambia en la base, el token deja de valer (#94)
+  tokenVersion?: number;
+  // Cuándo se inició sesión (segundos), para no renovar la sesión sin límite (#94)
+  sesionDesde?: number;
 }
+
+// Pasado este tiempo desde el login, el token ya no se renueva y hay que volver a entrar
+export const SESION_MAXIMA_HORAS = 12;
 
 export const generateToken = (payload: JWTPayload): string => {
   return jwt.sign(payload, JWT_SECRET, { 
@@ -43,13 +50,13 @@ export const verifyToken = (token: string): JWTPayload | null => {
   }
 };
 
-export const refreshToken = ({ userId, email, nombre, rol, sebExchangeCodeId }: JWTPayload): string => {
+export const refreshToken = ({ userId, email, nombre, rol, sebExchangeCodeId, tokenVersion, sesionDesde }: JWTPayload): string => {
   // Firmar solo los campos propios del usuario, nunca el payload tal cual.
   // req.user viene de verifyToken() y ya trae exp/iat/iss; jsonwebtoken
   // rechaza firmar un payload que ya tiene "exp" junto con la opción
   // expiresIn, lo que hacía que este endpoint devolviera 500 siempre (#57).
   // Si el token venía de un intercambio SEB, se conserva ese vínculo.
-  const refreshedPayload: JWTPayload = { userId, email, nombre, rol };
+  const refreshedPayload: JWTPayload = { userId, email, nombre, rol, tokenVersion, sesionDesde };
   if (sebExchangeCodeId) {
     refreshedPayload.sebExchangeCodeId = sebExchangeCodeId;
   }

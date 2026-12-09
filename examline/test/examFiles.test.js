@@ -12,10 +12,11 @@ const prismaMock = {
     delete: jest.fn(), count: jest.fn(), deleteMany: jest.fn(), createMany: jest.fn(),
   },
   exam: { findUnique: jest.fn() },
-  examWindow: { findFirst: jest.fn() },
+  examWindow: { findFirst: jest.fn(), findUnique: jest.fn() },
   examAttempt: { findFirst: jest.fn() },
   examTimeExtension: { findMany: jest.fn() },
-  $transaction: jest.fn(),
+  $executeRaw: jest.fn(),
+  $transaction: jest.fn((fn) => fn(prismaMock)),
 };
 
 // Intento del alumno en una parte de programación en curso, con la ventana abierta
@@ -52,14 +53,15 @@ describe("ExamFilesRoute", () => {
     jest.clearAllMocks();
     prismaMock.exam.findUnique.mockResolvedValue({ usaSEB: false });
     prismaMock.examWindow.findFirst.mockResolvedValue(null);
+    prismaMock.examWindow.findUnique.mockResolvedValue({ id: 7, examId: 1, usaSEB: false });
     prismaMock.examAttempt.findFirst.mockResolvedValue(intentoEnCurso());
   });
 
   describe("GET /:examId/files", () => {
     it("should reject SEB exam files without a valid SEB session", async () => {
       prismaMock.exam.findUnique.mockResolvedValue({ usaSEB: true });
-      prismaMock.examWindow.findFirst.mockResolvedValue({
-        id: 2,
+      prismaMock.examWindow.findUnique.mockResolvedValue({
+        id: 7,
         examId: 1,
         usaSEB: true,
       });
@@ -68,6 +70,17 @@ describe("ExamFilesRoute", () => {
 
       expect(res.statusCode).toBe(403);
       expect(prismaMock.inscription.findFirst).not.toHaveBeenCalled();
+    });
+
+    it("no pide SEB si la ventana del alumno no usa SEB aunque otra ventana del examen sí", async () => {
+      prismaMock.exam.findUnique.mockResolvedValue({ usaSEB: true });
+      prismaMock.inscription.findFirst.mockResolvedValue({ id: 1, examWindow: { activa: true } });
+      prismaMock.examFile.findMany.mockResolvedValue([{ id: 1, filename: "main.py", version: "manual" }]);
+
+      const res = await request(app).get("/exam-files/1/files");
+
+      expect(res.statusCode).toBe(200);
+      expect(prismaMock.examWindow.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 7 } }));
     });
 
     it("should return files for a student", async () => {

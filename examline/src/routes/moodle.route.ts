@@ -7,7 +7,7 @@ import { type PrismaClient } from "@prisma/client";
 import { Router } from "express";
 import { authenticateToken, requireRole } from "../middleware/auth.ts";
 import MoodleService from "../services/moodle.service.ts";
-import { decryptMoodleToken, encryptMoodleToken, isEncryptedMoodleToken } from "../utils/moodleToken.ts";
+import { decryptMoodleToken, encryptMoodleToken, needsMoodleTokenReencrypt } from "../utils/moodleToken.ts";
 
 const MoodleRoute = (prisma: PrismaClient) => {
   const router = Router();
@@ -182,7 +182,7 @@ const MoodleRoute = (prisma: PrismaClient) => {
 
       // Actualizar configuración
       const storedToken = effectiveToken
-        ? isEncryptedMoodleToken(window.moodleToken) && !submittedToken
+        ? !needsMoodleTokenReencrypt(window.moodleToken) && !submittedToken
           ? window.moodleToken
           : encryptMoodleToken(effectiveToken)
         : null;
@@ -269,7 +269,7 @@ const MoodleRoute = (prisma: PrismaClient) => {
           error: "La sincronización con Moodle no está configurada para esta ventana",
         });
       }
-      if (!isEncryptedMoodleToken(windowWithAttempts.moodleToken)) {
+      if (needsMoodleTokenReencrypt(windowWithAttempts.moodleToken)) {
         await prisma.examWindow.update({
           where: { id: windowId },
           data: { moodleToken: encryptMoodleToken(moodleToken) },

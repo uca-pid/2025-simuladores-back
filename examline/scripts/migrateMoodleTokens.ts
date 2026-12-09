@@ -1,6 +1,6 @@
 import "dotenv/config";
 import { PrismaClient } from "@prisma/client";
-import { encryptMoodleToken, isEncryptedMoodleToken } from "../src/utils/moodleToken.ts";
+import { decryptMoodleToken, encryptMoodleToken, needsMoodleTokenReencrypt } from "../src/utils/moodleToken.ts";
 
 const prisma = new PrismaClient();
 
@@ -11,7 +11,7 @@ async function migrateMoodleTokens() {
   });
   const legacyTokens = windows.filter(
     (window): window is typeof window & { moodleToken: string } =>
-      typeof window.moodleToken === "string" && !isEncryptedMoodleToken(window.moodleToken)
+      typeof window.moodleToken === "string" && needsMoodleTokenReencrypt(window.moodleToken)
   );
 
   if (legacyTokens.length > 0) {
@@ -19,7 +19,8 @@ async function migrateMoodleTokens() {
       legacyTokens.map(window =>
         prisma.examWindow.update({
           where: { id: window.id },
-          data: { moodleToken: encryptMoodleToken(window.moodleToken) },
+          // Los de texto plano o cifrados con JWT_SECRET pasan a la clave propia
+          data: { moodleToken: encryptMoodleToken(decryptMoodleToken(window.moodleToken)!) },
         })
       )
     );

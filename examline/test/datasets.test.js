@@ -12,7 +12,7 @@ const {
   descargarDataset,
   MAX_BYTES_DATASET,
 } = require('../src/utils/datasets.ts');
-const { loadExamDatasets, createExam } = require('../src/services/exam.service.ts');
+const { loadExamDatasets, createExam, DatasetFaltanteError } = require('../src/services/exam.service.ts');
 
 const CLOUD = 'micloud';
 const URL_OK = `https://res.cloudinary.com/${CLOUD}/raw/upload/v1700000000/datasets/123-456.csv`;
@@ -67,7 +67,7 @@ describe('esNombreDeDatasetValido', () => {
   it('acepta un nombre de archivo simple', () => {
     expect(esNombreDeDatasetValido('vuelos.csv')).toBe(true);
   });
-  it.each(['', '.', '..', '../x.csv', 'dir/x.csv', '..\\x.csv', '/etc/passwd', 'a'.repeat(256)])(
+  it.each(['', '.', '..', '../x.csv', 'dir/x.csv', '..\\x.csv', '/etc/passwd', 'a'.repeat(256), 'x\u0000y.csv', 'x\ny.csv'])(
     'rechaza %p', (nombre) => {
       expect(esNombreDeDatasetValido(nombre)).toBe(false);
     }
@@ -98,20 +98,23 @@ describe('validarDatasetFiles', () => {
 });
 
 describe('loadExamDatasets', () => {
-  it('no lee del disco ni hace fetch para urls inválidas', async () => {
+  it('no lee del disco ni hace fetch para urls inválidas, y avisa que falta el dataset', async () => {
     const fetchSpy = jest.spyOn(global, 'fetch');
     jest.spyOn(console, 'warn').mockImplementation(() => {});
 
-    const datasets = await loadExamDatasets({
-      datasetFiles: [
-        { url: '.env', nombre: 'd.txt' },
-        { url: '../../etc/hosts', nombre: 'h.txt' },
-        { url: 'http://127.0.0.1:4000/', nombre: 's.txt' },
-      ],
-    });
-
-    expect(datasets).toEqual([]);
+    for (const url of ['.env', '../../etc/hosts', 'http://127.0.0.1:4000/']) {
+      await expect(loadExamDatasets({ datasetFiles: [{ url, nombre: 'd.txt' }] }))
+        .rejects.toThrow(DatasetFaltanteError);
+    }
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('avisa si no se puede descargar el dataset', async () => {
+    jest.spyOn(global, 'fetch').mockRejectedValue(new Error('404'));
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(loadExamDatasets({ datasetFiles: [{ url: URL_OK, nombre: 'd.csv' }] }))
+      .rejects.toThrow(/d\.csv/);
   });
 
   it('descarga los válidos sin seguir redirecciones', async () => {

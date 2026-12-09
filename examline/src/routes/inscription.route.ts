@@ -111,11 +111,6 @@ const InscriptionRoute = (prisma: PrismaClient) => {
         return res.status(400).json({ error: 'No se puede inscribir a una ventana que ya comenzó' });
       }
 
-      // Verificar cupo
-      if (examWindow.inscripciones.length >= examWindow.cupoMaximo) {
-        return res.status(400).json({ error: 'No hay cupo disponible en esta ventana' });
-      }
-
       // Verificar si ya está inscrito
       const existingInscription = await prisma.inscription.findUnique({
         where: {
@@ -130,107 +125,66 @@ const InscriptionRoute = (prisma: PrismaClient) => {
         return res.status(400).json({ error: 'Ya estás inscrito en esta ventana' });
       }
 
-      // Si había una inscripción cancelada, la reactivamos
-      if (existingInscription && existingInscription.cancelledAt) {
-        const reactivatedInscription = await prisma.inscription.update({
-          where: { id: existingInscription.id },
-          data: { 
-            cancelledAt: null,
-            inscribedAt: new Date()
-          },
+      const inscriptionSelect = {
+        id: true,
+        userId: true,
+        examWindowId: true,
+        inscribedAt: true,
+        cancelledAt: true,
+        examWindow: {
           select: {
             id: true,
-            userId: true,
-            examWindowId: true,
-            inscribedAt: true,
-            cancelledAt: true,
-            examWindow: {
-              select: {
-                id: true,
-                examId: true,
-                nombre: true,
-                fechaInicio: true,
-                duracion: true,
-                modalidad: true,
-                cupoMaximo: true,
-                notas: true,
-                estado: true,
-                activa: true,
-                sinTiempo: true,
-                usaSEB: true,
-                notasPublicadas: true,
-                inscripciones: {
-                  where: { cancelledAt: null },
-                  select: { id: true }
-                }
-              }
-            }
-          }
-        });
-        // Si al reactivar se llenó el cupo, cerrar inscripciones
-        const ocupados = reactivatedInscription.examWindow.inscripciones.length;
-        const max = (reactivatedInscription.examWindow as any).cupoMaximo;
-        if (ocupados >= max && (reactivatedInscription.examWindow as any).estado === 'programada') {
-          const closed = await prisma.examWindow.update({
-            where: { id: reactivatedInscription.examWindowId },
-            data: { estado: 'cerrada_inscripciones' },
-            include: { exam: { select: { profesorId: true, titulo: true } } }
-          });
-
-          // Notificación Socket.IO eliminada - cambio se reflejará al refrescar
-        }
-
-        return res.status(201).json(studentInscriptionResponse(reactivatedInscription));
-      }
-
-      // Crear nueva inscripción
-      const inscription = await prisma.inscription.create({
-        data: {
-          userId,
-          examWindowId
-        },
-        select: {
-          id: true,
-          userId: true,
-          examWindowId: true,
-          inscribedAt: true,
-          cancelledAt: true,
-          examWindow: {
-            select: {
-              id: true,
-              examId: true,
-              nombre: true,
-              fechaInicio: true,
-              duracion: true,
-              modalidad: true,
-              cupoMaximo: true,
-              notas: true,
-              estado: true,
-              activa: true,
-              sinTiempo: true,
-              usaSEB: true,
-              notasPublicadas: true,
-              inscripciones: {
-                where: { cancelledAt: null },
-                select: { id: true }
-              }
+            examId: true,
+            nombre: true,
+            fechaInicio: true,
+            duracion: true,
+            modalidad: true,
+            cupoMaximo: true,
+            notas: true,
+            estado: true,
+            activa: true,
+            sinTiempo: true,
+            usaSEB: true,
+            notasPublicadas: true,
+            inscripciones: {
+              where: { cancelledAt: null },
+              select: { id: true }
             }
           }
         }
+      } as const;
+
+      // El conteo del cupo y el alta van juntos con la ventana bloqueada, así
+      // dos inscripciones al mismo tiempo no pueden pasar el cupo (#96)
+      const inscription = await prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "ExamWindow" WHERE id = ${examWindowId} FOR UPDATE`;
+        const ocupados = await tx.inscription.count({ where: { examWindowId, cancelledAt: null } });
+        if (ocupados >= examWindow.cupoMaximo) return null;
+
+        // Si había una inscripción cancelada, la reactivamos
+        return existingInscription
+          ? tx.inscription.update({
+              where: { id: existingInscription.id },
+              data: { cancelledAt: null, inscribedAt: new Date() },
+              select: inscriptionSelect
+            })
+          : tx.inscription.create({
+              data: { userId, examWindowId },
+              select: inscriptionSelect
+            });
       });
+
+      if (!inscription) {
+        return res.status(400).json({ error: 'No hay cupo disponible en esta ventana' });
+      }
 
       // Verificar cupo actualizado y cerrar automáticamente si se llena
       const ocupados = inscription.examWindow.inscripciones.length;
-      const max = (inscription.examWindow as any).cupoMaximo;
-
-      if (ocupados >= max && (inscription.examWindow as any).estado === 'programada') {
-        const closed = await prisma.examWindow.update({
+      if (ocupados >= inscription.examWindow.cupoMaximo && inscription.examWindow.estado === 'programada') {
+        await prisma.examWindow.update({
           where: { id: examWindowId },
-          data: { estado: 'cerrada_inscripciones' },
-          include: { exam: { select: { profesorId: true, titulo: true } } }
+          data: { estado: 'cerrada_inscripciones' }
         });
-
-        // Notificación Socket.IO eliminada - cambio se reflejará al refrescar
       }
 
       res.status(201).json(studentInscriptionResponse(inscription));

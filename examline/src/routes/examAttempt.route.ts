@@ -18,7 +18,10 @@ import {
   esRespuestaCorrecta,
 } from "../services/examAttempt.service.ts";
 import { ocultarSecretosSEB } from "../services/exam.service.ts";
+import { isWindowOpenForAttempts } from "../services/examWindow.service.ts";
+import { getMinutosExtra } from "../services/examTimeExtension.service.ts";
 import { preguntasDelIntento } from "../utils/preguntasDelIntento.ts";
+import { CARPETA_ARCHIVOS_RESPUESTA, linkArchivoRespuesta, refrescarLinkArchivoRespuesta } from "../utils/archivosRespuesta.ts";
 
 const ALLOWED_ANSWER_FILE_TYPES: Record<string, string> = {
   "application/pdf": ".pdf",
@@ -26,6 +29,8 @@ const ALLOWED_ANSWER_FILE_TYPES: Record<string, string> = {
   "image/png": ".png",
   "image/webp": ".webp",
 };
+
+const MAX_ARCHIVOS_POR_INTENTO = 20;
 
 const answerFileUpload = multer({
   storage: multer.memoryStorage(),
@@ -44,8 +49,9 @@ const uploadAnswerFileToCloudinary = (buffer: Buffer, publicId: string): Promise
     const stream = cloudinary.uploader.upload_stream(
       {
         resource_type: "raw",
-        access_mode: "authenticated",
-        folder: "student-answer-files",
+        // Privado de verdad: con access_mode el archivo quedaba público y el link firmado daba 404 (#90)
+        type: "authenticated",
+        folder: CARPETA_ARCHIVOS_RESPUESTA,
         public_id: publicId,
       },
       (err, result) => {
@@ -77,25 +83,31 @@ function matchesAnswerFileSignature(buffer: Buffer, mimeType: string): boolean {
   }
 }
 
+// Campos del intento que se le devuelven al alumno (sin notas)
+const STUDENT_ATTEMPT_FIELDS = [
+  "id",
+  "userId",
+  "examId",
+  "examWindowId",
+  "startedAt",
+  "lastActivityAt",
+  "finishedAt",
+  "ordenPreguntas",
+  "codigoProgramacion",
+  "estado",
+  "currentPartIndex",
+  "partStatus",
+  "partesHabilitadas",
+  "respuestasBorrador",
+] as const;
+
 const ExamAttemptRoute = (prisma: PrismaClient) => {
   const router = Router();
-  const redactStudentResultFields = <T extends {
-    puntaje?: unknown;
-    testResults?: unknown;
-    calificacionManual?: unknown;
-    comentariosCorreccion?: unknown;
-    corregidoPor?: unknown;
-    corregidoAt?: unknown;
-  }>(attempt: T) => {
-    const {
-      puntaje: _puntaje,
-      testResults: _testResults,
-      calificacionManual: _calificacionManual,
-      comentariosCorreccion: _comentariosCorreccion,
-      corregidoPor: _corregidoPor,
-      corregidoAt: _corregidoAt,
-      ...studentAttempt
-    } = attempt;
+  const redactStudentResultFields = (attempt: Record<string, unknown>) => {
+    const studentAttempt: Record<string, unknown> = {};
+    for (const field of STUDENT_ATTEMPT_FIELDS) {
+      if (field in attempt) studentAttempt[field] = attempt[field];
+    }
     return studentAttempt;
   };
 
@@ -120,7 +132,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       const enrollmentError = await validateActiveAttemptEnrollment(prisma, userId, attempt.examWindowId);
       if (enrollmentError) return res.status(enrollmentError.status).json({ error: enrollmentError.error });
 
-      const error = attempt.exam.usaSEB || attempt.examWindow?.usaSEB
+      const error = (attempt.examWindow ? attempt.examWindow.usaSEB : attempt.exam.usaSEB)
         ? await validateSEBRequest(prisma, req, attempt.examId, attempt.examWindowId)
         : null;
       if (error) return res.status(403).json({ error });
@@ -163,12 +175,21 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
           const attempt = await prisma.examAttempt.findUnique({
             where: { id: attemptId },
             select: {
+              id: true,
               userId: true,
               examId: true,
               examWindowId: true,
               estado: true,
-              exam: { select: { usaSEB: true } },
-              examWindow: { select: { usaSEB: true } },
+              partStatus: true,
+              currentPartIndex: true,
+              ordenPreguntas: true,
+              exam: {
+                select: {
+                  usaSEB: true,
+                  partes: { select: { preguntas: { select: { id: true, tipo: true } } }, orderBy: { orden: 'asc' } }
+                }
+              },
+              examWindow: true,
             }
           });
           if (!attempt) return res.status(404).json({ error: "Intento no encontrado" });
@@ -177,24 +198,38 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
           }
           const enrollmentError = await validateActiveAttemptEnrollment(prisma, req.user!.userId, attempt.examWindowId);
           if (enrollmentError) return res.status(enrollmentError.status).json({ error: enrollmentError.error });
-          if (attempt.estado !== "en_progreso") {
+          if (attempt.estado !== "en_progreso" || attempt.partStatus !== "en_curso") {
             return res.status(409).json({ error: "El intento ya fue finalizado" });
           }
+          if (!attempt.examWindow) {
+            return res.status(403).json({ error: "Este intento no pertenece a ninguna ventana de examen" });
+          }
+          const minutosExtra = attempt.examWindow.sinTiempo ? 0 : await getMinutosExtra(prisma, attempt.examWindow.id, attempt.id);
+          if (!isWindowOpenForAttempts(attempt.examWindow, minutosExtra)) {
+            return res.status(403).json({ error: "El examen no está disponible en este momento" });
+          }
+          const parte = attempt.exam.partes[attempt.currentPartIndex];
+          if (!parte || !preguntasDelIntento(parte.preguntas, attempt.ordenPreguntas).some(p => p.tipo === "file_upload")) {
+            return res.status(400).json({ error: "Esta parte del examen no tiene preguntas para subir archivos" });
+          }
 
-          const sebError = attempt.exam.usaSEB || attempt.examWindow?.usaSEB
+          const sebError = attempt.examWindow.usaSEB
             ? await validateSEBRequest(prisma, req, attempt.examId, attempt.examWindowId)
             : null;
           if (sebError) return res.status(403).json({ error: sebError });
 
+          const cupo = await prisma.examAttempt.updateMany({
+            where: { id: attempt.id, archivosSubidos: { lt: MAX_ARCHIVOS_POR_INTENTO } },
+            data: { archivosSubidos: { increment: 1 } }
+          });
+          if (cupo.count !== 1) {
+            return res.status(400).json({ error: `Llegaste al máximo de ${MAX_ARCHIVOS_POR_INTENTO} archivos para este examen` });
+          }
+
           const ext = ALLOWED_ANSWER_FILE_TYPES[req.file.mimetype];
           const publicId = `${req.user!.userId}-${Date.now()}-${Math.round(Math.random() * 1e9)}${ext}`;
           const storedPublicId = await uploadAnswerFileToCloudinary(req.file.buffer, publicId);
-          const url = cloudinary.url(storedPublicId, {
-            resource_type: "raw",
-            type: "authenticated",
-            sign_url: true,
-            secure: true,
-          });
+          const url = linkArchivoRespuesta(storedPublicId);
 
           res.status(201).json({ url });
         } catch (uploadErr) {
@@ -228,14 +263,13 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       }
 
       const examWindow = await prisma.examWindow.findUnique({
-        where: { id: parsedExamWindowId },
-        include: { exam: { select: { usaSEB: true } } }
+        where: { id: parsedExamWindowId }
       });
       if (!examWindow) {
         return res.status(404).json({ error: "Ventana de examen no encontrada" });
       }
 
-      const sebError = examWindow.usaSEB || examWindow.exam.usaSEB
+      const sebError = examWindow.usaSEB
         ? await validateSEBRequest(prisma, req, parsedExamId, parsedExamWindowId)
         : null;
       if (sebError) {
@@ -562,8 +596,13 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
 
       // Convertir respuestas a formato legacy { preguntaId: valor }
       const respuestasLegacy: any = {};
+      const preguntasDeArchivo = new Set(
+        attempt.exam.partes.flatMap(p => p.preguntas).filter(p => p.tipo === "file_upload").map(p => p.id)
+      );
       attempt.respuestas.forEach((resp) => {
-        respuestasLegacy[resp.preguntaId] = resp.valor;
+        respuestasLegacy[resp.preguntaId] = preguntasDeArchivo.has(resp.preguntaId)
+          ? refrescarLinkArchivoRespuesta(resp.valor, attempt.userId)
+          : resp.valor;
       });
 
       // Si alguna parte es de programación, incluir archivos guardados
@@ -596,7 +635,10 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
               const preguntaSinClaves: Record<string, unknown> = Object.fromEntries(
                 Object.entries(pregunta).filter(([key]) => !["correcta", "correctas"].includes(key))
               );
-              if (["short_answer", "numeric"].includes(pregunta.tipo)) {
+              // En matching el orden de la base muestra las parejas y en
+              // fill_in_blank las correctas van primero (#86): esas opciones no
+              // se mandan, igual que las de short_answer y numeric
+              if (["short_answer", "numeric", "matching", "fill_in_blank"].includes(pregunta.tipo)) {
                 delete preguntaSinClaves.opciones;
               }
               const respuesta = respuestasLegacy[pregunta.id];
@@ -657,7 +699,8 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       const attempts = await prisma.examAttempt.findMany({
         where: {
           examWindowId: windowId,
-          estado: "finalizado"
+          estado: "finalizado",
+          user: { inscripciones: { some: { examWindowId: windowId, cancelledAt: null } } }
         },
         include: {
           user: {
@@ -757,6 +800,10 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       // Agregar archivos al resultado
       const result = {
         ...attempt,
+        // Links nuevos, con vencimiento, a los archivos adjuntados (#90, #91)
+        respuestas: attempt.respuestas.map(r => r.pregunta?.tipo === "file_upload"
+          ? { ...r, valor: refrescarLinkArchivoRespuesta(r.valor, attempt.userId) as any }
+          : r),
         manualFiles,
         submissionFiles,
         extensionesTiempo

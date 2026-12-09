@@ -6,24 +6,44 @@ import { finalizarIntentosEnCurso } from "./examAttempt.service.ts";
 // barrido cada 5s y el timer programado no corrijan lo mismo dos veces a la vez.
 const finalizandoVentanas = new Set<number>();
 
+// Número fijo para los locks de Postgres de este barrido (el otro es el id de la ventana)
+const LOCK_FINALIZAR_VENTANA = 9701;
+
 /**
  * Al vencer una ventana, finaliza y corrige los intentos que quedaron en curso
  * (igual que el cierre manual). Corre en segundo plano para no demorar el
- * barrido ni el request que lo disparó; la escritura de cada intento es
- * condicional, así que es seguro aunque otra instancia haga lo mismo.
+ * barrido ni el request que lo disparó. Con varias instancias del back, el lock
+ * de Postgres hace que una sola corra los tests de cada ventana (#97); las demás
+ * la saltean. La escritura de cada intento igual es condicional.
  */
 export function finalizarIntentosDeVentanaVencida(prisma: PrismaClient, windowId: number): Promise<void> {
   if (finalizandoVentanas.has(windowId)) return Promise.resolve();
   finalizandoVentanas.add(windowId);
 
-  return finalizarIntentosEnCurso(prisma, windowId)
-    .then(({ finalizados, total }) => {
-      if (total > 0) {
-        console.log(`Ventana ${windowId} vencida: ${finalizados}/${total} intentos finalizados`);
-      }
-    })
+  return prisma.$transaction(async (tx) => {
+    const [{ ok }] = await tx.$queryRaw<{ ok: boolean }[]>`SELECT pg_try_advisory_xact_lock(${LOCK_FINALIZAR_VENTANA}::int, ${windowId}::int) AS ok`;
+    if (!ok) return;
+    const { finalizados, total } = await finalizarIntentosEnCurso(prisma, windowId);
+    if (total > 0) {
+      console.log(`Ventana ${windowId} vencida: ${finalizados}/${total} intentos finalizados`);
+    }
+  }, { maxWait: 10_000, timeout: 30 * 60_000 })
     .catch(error => console.error(`Error finalizando intentos de la ventana ${windowId}:`, error))
     .finally(() => finalizandoVentanas.delete(windowId));
+}
+
+/**
+ * Retoma las ventanas finalizadas que todavía tienen intentos en curso, por
+ * ejemplo si el proceso se cayó a mitad de la corrección (#97).
+ */
+export async function retomarVentanasSinFinalizar(prisma: PrismaClient) {
+  const ventanas = await prisma.examWindow.findMany({
+    where: { estado: 'finalizada', intentos: { some: { estado: 'en_progreso' } } },
+    select: { id: true }
+  });
+  for (const ventana of ventanas) {
+    await finalizarIntentosDeVentanaVencida(prisma, ventana.id);
+  }
 }
 
 /**
@@ -165,10 +185,12 @@ export async function updateWindowStatuses(
 
     // Actualizar si hay cambio
     if (shouldUpdate) {
-      await prisma.examWindow.update({
-        where: { id: window.id },
+      // Condicional: si otra instancia ya hizo el cambio, ésta no lo repite
+      const { count } = await prisma.examWindow.updateMany({
+        where: { id: window.id, estado: window.estado },
         data: { estado: newStatus }
       });
+      if (count !== 1) continue;
 
       if (newStatus === 'finalizada') {
         void finalizarIntentosDeVentanaVencida(prisma, window.id);
@@ -278,10 +300,11 @@ const scheduleExactStateChange = async (windowId: number, changeTime: Date, newS
                 if (Date.now() < fin.getTime()) return;
               }
 
-              await prismaInstance!.examWindow.update({
-                where: { id: windowId },
+              const { count } = await prismaInstance!.examWindow.updateMany({
+                where: { id: windowId, estado: { not: newState } },
                 data: { estado: newState }
               });
+              if (count !== 1) return;
               console.log(`💾 BD actualizada para ventana ${windowId}`);
 
               if (newState === 'finalizada') {
@@ -383,6 +406,12 @@ export const startMillisecondSystem = (prisma: PrismaClient) => {
       console.error('❌ Error en verificador de respaldo:', error);
     }
   }, 5000); // 5 segundos como respaldo ultra-rápido
+
+  // 4. Cada minuto, retomar ventanas finalizadas con intentos sin finalizar
+  setInterval(() => {
+    retomarVentanasSinFinalizar(prisma)
+      .catch(error => console.error('❌ Error retomando ventanas sin finalizar:', error));
+  }, 60 * 1000);
 
   return { backupInterval };
 };

@@ -13,6 +13,7 @@ import {
   deleteExam,
   testSolution,
   testSolutionPreview,
+  DatasetFaltanteError,
   saveReferenceSolution
 } from "../services/exam.service.ts";
 import { validarDatasetFiles } from "../utils/datasets.ts";
@@ -324,6 +325,9 @@ const ExamRoute = (prisma: PrismaClient) => {
       });
 
     } catch (error: any) {
+      if (error instanceof DatasetFaltanteError) {
+        return res.status(409).json({ error: error.message });
+      }
       console.error('Error ejecutando tests:', error);
       return res.status(500).json({
         error: 'Error interno al ejecutar tests',
@@ -364,6 +368,9 @@ const ExamRoute = (prisma: PrismaClient) => {
       });
 
     } catch (error: any) {
+      if (error instanceof DatasetFaltanteError) {
+        return res.status(409).json({ error: error.message });
+      }
       console.error('Error ejecutando tests en preview:', error);
       return res.status(500).json({
         error: 'Error interno al ejecutar tests',

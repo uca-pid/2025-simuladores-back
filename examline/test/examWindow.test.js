@@ -2,6 +2,12 @@
 import request from "supertest";
 import express from "express";
 import ExamWindowRoute from "../src/routes/examWindow.route";
+import { finalizarIntentosEnCurso } from "../src/services/examAttempt.service.ts";
+
+jest.mock("../src/services/examAttempt.service.ts", () => ({
+  ...jest.requireActual("../src/services/examAttempt.service.ts"),
+  finalizarIntentosEnCurso: jest.fn(),
+}));
 
 jest.mock("../src/middleware/auth.ts", () => ({
   authenticateToken: (req, res, next) => {
@@ -12,8 +18,12 @@ jest.mock("../src/middleware/auth.ts", () => ({
 }));
 
 const prismaMock = {
+  exam: {
+    update: jest.fn(),
+  },
   examWindow: {
     findFirst: jest.fn(),
+    update: jest.fn(),
     updateMany: jest.fn(),
   },
 };
@@ -49,5 +59,27 @@ describe("POST /exam-windows/:id/habilitar-parte", () => {
     const res = await request(app).post("/exam-windows/7/habilitar-parte");
 
     expect(res.statusCode).toBe(409);
+  });
+});
+
+describe("PUT /exam-windows/:id", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    prismaMock.examWindow.findFirst.mockResolvedValue({ id: 7, examId: 3, estado: "en_curso", exam: { usaSEB: false } });
+    prismaMock.examWindow.update.mockResolvedValue({ id: 7, estado: "finalizada" });
+  });
+
+  it("finaliza los intentos en curso al pasar la ventana a finalizada", async () => {
+    const res = await request(app).put("/exam-windows/7").send({ estado: "finalizada" });
+
+    expect(res.statusCode).toBe(200);
+    expect(finalizarIntentosEnCurso).toHaveBeenCalledWith(prismaMock, 7);
+  });
+
+  it("no finaliza intentos si no cambia el estado", async () => {
+    const res = await request(app).put("/exam-windows/7").send({ nombre: "Turno tarde" });
+
+    expect(res.statusCode).toBe(200);
+    expect(finalizarIntentosEnCurso).not.toHaveBeenCalled();
   });
 });

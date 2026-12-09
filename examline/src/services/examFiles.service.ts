@@ -157,8 +157,9 @@ const whereContexto = (ctx: ContextoArchivos) => ({
 
 /**
  * Crea o actualiza un archivo. No usa upsert porque la clave única incluye
- * attemptId/partId, que son null fuera del alumno. Si dos guardados crean el
- * mismo archivo a la vez, el segundo choca con la clave única y actualiza.
+ * attemptId/partId, que son null fuera del alumno, y Postgres no compara NULLs:
+ * la clave no evita duplicados ahí. Por eso se bloquea por archivo mientras se
+ * busca y se crea, así dos guardados al mismo tiempo no crean dos (#98).
  */
 async function guardarArchivo(
   prisma: PrismaClient,
@@ -168,17 +169,15 @@ async function guardarArchivo(
   version: string
 ) {
   const where = { ...whereContexto(ctx), filename, version };
-  const existente = await prisma.examFile.findFirst({ where });
-  if (existente) {
-    return prisma.examFile.update({ where: { id: existente.id }, data: { content: content || '' } });
-  }
-  try {
-    return await prisma.examFile.create({ data: { ...where, content: content || '' } });
-  } catch (error: any) {
-    if (error?.code !== 'P2002') throw error;
-    const creadoRecien = await prisma.examFile.findFirst({ where });
-    return prisma.examFile.update({ where: { id: creadoRecien!.id }, data: { content: content || '' } });
-  }
+  const clave = JSON.stringify(where);
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${clave}))`;
+    const existente = await tx.examFile.findFirst({ where });
+    if (existente) {
+      return tx.examFile.update({ where: { id: existente.id }, data: { content: content || '' } });
+    }
+    return tx.examFile.create({ data: { ...where, content: content || '' } });
+  });
 }
 
 /**

@@ -15,6 +15,8 @@ model User {
   rol                  String              @default("student")
   resetToken           String?             @unique
   resetTokenExpiry     DateTime?
+  // Sube al resetear la contraseña: invalida los tokens de sesión anteriores (#94)
+  tokenVersion         Int                 @default(0)
   exams                Exam[]
   intentos             ExamAttempt[]
   examHistory          ExamHistory[]
@@ -285,6 +287,7 @@ model ExamAttempt {
   partStatus            String                @default("en_curso") // "en_curso" | "esperando_continuar" | "finalizada"
   partesHabilitadas     Int                   @default(1) // partes habilitadas a este alumno por el profesor (además de las habilitadas para toda la ventana)
   respuestasBorrador    Json? // respuestas autoguardadas de la parte en curso, se corrigen si el profesor cierra el examen
+  archivosSubidos       Int                   @default(0) // archivos de respuesta subidos a Cloudinary en este intento
   examWindow            ExamWindow?           @relation(fields: [examWindowId], references: [id])
   exam                  Exam                  @relation(fields: [examId], references: [id])
   user                  User                  @relation(fields: [userId], references: [id])

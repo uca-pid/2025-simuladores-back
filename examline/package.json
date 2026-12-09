@@ -46,5 +46,9 @@
     "prisma": "^6.19.3",
     "supertest": "^7.1.4",
     "tsx": "^4.20.5"
+  },
+  "overrides": {
+    "effect": "^3.22.1",
+    "deepmerge-ts": "^8.0.2"
   }
 }
