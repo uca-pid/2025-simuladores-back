@@ -21,6 +21,7 @@ import { ocultarSecretosSEB } from "../services/exam.service.ts";
 import { isWindowOpenForAttempts } from "../services/examWindow.service.ts";
 import { getMinutosExtra } from "../services/examTimeExtension.service.ts";
 import { preguntasDelIntento } from "../utils/preguntasDelIntento.ts";
+import { CARPETA_ARCHIVOS_RESPUESTA, linkArchivoRespuesta, refrescarLinkArchivoRespuesta } from "../utils/archivosRespuesta.ts";
 
 const ALLOWED_ANSWER_FILE_TYPES: Record<string, string> = {
   "application/pdf": ".pdf",
@@ -48,8 +49,9 @@ const uploadAnswerFileToCloudinary = (buffer: Buffer, publicId: string): Promise
     const stream = cloudinary.uploader.upload_stream(
       {
         resource_type: "raw",
-        access_mode: "authenticated",
-        folder: "student-answer-files",
+        // Privado de verdad: con access_mode el archivo quedaba público y el link firmado daba 404 (#90)
+        type: "authenticated",
+        folder: CARPETA_ARCHIVOS_RESPUESTA,
         public_id: publicId,
       },
       (err, result) => {
@@ -227,12 +229,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
           const ext = ALLOWED_ANSWER_FILE_TYPES[req.file.mimetype];
           const publicId = `${req.user!.userId}-${Date.now()}-${Math.round(Math.random() * 1e9)}${ext}`;
           const storedPublicId = await uploadAnswerFileToCloudinary(req.file.buffer, publicId);
-          const url = cloudinary.url(storedPublicId, {
-            resource_type: "raw",
-            type: "authenticated",
-            sign_url: true,
-            secure: true,
-          });
+          const url = linkArchivoRespuesta(storedPublicId);
 
           res.status(201).json({ url });
         } catch (uploadErr) {
@@ -599,8 +596,13 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
 
       // Convertir respuestas a formato legacy { preguntaId: valor }
       const respuestasLegacy: any = {};
+      const preguntasDeArchivo = new Set(
+        attempt.exam.partes.flatMap(p => p.preguntas).filter(p => p.tipo === "file_upload").map(p => p.id)
+      );
       attempt.respuestas.forEach((resp) => {
-        respuestasLegacy[resp.preguntaId] = resp.valor;
+        respuestasLegacy[resp.preguntaId] = preguntasDeArchivo.has(resp.preguntaId)
+          ? refrescarLinkArchivoRespuesta(resp.valor, attempt.userId)
+          : resp.valor;
       });
 
       // Si alguna parte es de programación, incluir archivos guardados
@@ -798,6 +800,10 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       // Agregar archivos al resultado
       const result = {
         ...attempt,
+        // Links nuevos, con vencimiento, a los archivos adjuntados (#90, #91)
+        respuestas: attempt.respuestas.map(r => r.pregunta?.tipo === "file_upload"
+          ? { ...r, valor: refrescarLinkArchivoRespuesta(r.valor, attempt.userId) as any }
+          : r),
         manualFiles,
         submissionFiles,
         extensionesTiempo

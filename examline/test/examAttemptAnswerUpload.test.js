@@ -7,7 +7,7 @@ import * as attemptService from "../src/services/examAttempt.service.ts";
 jest.mock("cloudinary", () => ({
   v2: {
     uploader: { upload_stream: jest.fn() },
-    url: jest.fn(),
+    utils: { private_download_url: jest.fn() },
   },
 }));
 
@@ -73,10 +73,10 @@ describe("student answer file uploads", () => {
     cloudinary.uploader.upload_stream.mockImplementation((options, callback) => ({
       end: jest.fn(() => callback(null, { public_id: "student-answer-files/answer.pdf" })),
     }));
-    cloudinary.url.mockReturnValue("https://res.cloudinary.example/signed-answer");
+    cloudinary.utils.private_download_url.mockReturnValue("https://api.cloudinary.example/download-answer");
   });
 
-  it("stores a validated answer as authenticated and returns a signed delivery URL", async () => {
+  it("sube el archivo como privado y devuelve un link de descarga que vence", async () => {
     const response = await request(app)
       .post("/exam-attempts/upload-answer-file")
       .field("attemptId", "8")
@@ -86,14 +86,15 @@ describe("student answer file uploads", () => {
       });
 
     expect(response.statusCode).toBe(201);
-    expect(response.body.url).toBe("https://res.cloudinary.example/signed-answer");
+    expect(response.body.url).toBe("https://api.cloudinary.example/download-answer");
     expect(cloudinary.uploader.upload_stream).toHaveBeenCalledWith(
-      expect.objectContaining({ access_mode: "authenticated", resource_type: "raw" }),
+      expect.objectContaining({ type: "authenticated", resource_type: "raw" }),
       expect.any(Function)
     );
-    expect(cloudinary.url).toHaveBeenCalledWith(
+    expect(cloudinary.utils.private_download_url).toHaveBeenCalledWith(
       "student-answer-files/answer.pdf",
-      expect.objectContaining({ type: "authenticated", sign_url: true, resource_type: "raw" })
+      "",
+      expect.objectContaining({ type: "authenticated", resource_type: "raw", expires_at: expect.any(Number) })
     );
   });
 
