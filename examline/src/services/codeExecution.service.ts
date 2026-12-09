@@ -47,7 +47,8 @@ const ES_LINUX = process.platform !== 'win32';
 /**
  * Dónde corre el código de los alumnos (variable EJECUCION_CODIGO):
  * - 'local' (por defecto): en este mismo servidor, con los límites de ejecutarProceso.
- *   Es lo que se usa en Render, que no permite contenedores.
+ *   Solo se ejecuta si se pide a propósito con PERMITIR_EJECUCION_EN_HOST=si y no
+ *   es producción (ver ejecucionDisponible).
  * - 'podman' o 'docker': cada ejecución en un contenedor descartable, sin red,
  *   de solo lectura y sin permisos (ver sandbox/SETUP.md). Requiere un servidor propio.
  */
@@ -64,7 +65,8 @@ export function modoEjecucion(): ModoEjecucion {
  * de configurar NODE_ENV en el servicio.
  */
 export function esProduccion(): boolean {
-  return process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER);
+  const nodeEnv = (process.env.NODE_ENV || '').trim().toLowerCase();
+  return nodeEnv.startsWith('prod') || Boolean(process.env.RENDER);
 }
 
 /**
@@ -73,14 +75,21 @@ export function esProduccion(): boolean {
  * ulimit no lo aísla: puede leer los secretos del servidor desde
  * /proc/<pid del backend>/environ, ver los archivos de otras ejecuciones, etc.
  * (ticket #44). Por eso en producción sólo se permite ejecutar en contenedores.
+ *
+ * Como no siempre se puede saber si es producción (por ejemplo en AWS sin
+ * NODE_ENV), el modo local además tiene que habilitarse a mano con
+ * PERMITIR_EJECUCION_EN_HOST=si. Sin esa variable queda deshabilitado (ticket #92).
  */
 export function ejecucionDisponible(): boolean {
-  return !(esProduccion() && modoEjecucion() === 'local');
+  if (modoEjecucion() !== 'local') return true;
+  const permitida = (process.env.PERMITIR_EJECUCION_EN_HOST || '').trim().toLowerCase() === 'si';
+  return permitida && !esProduccion();
 }
 
 export const MENSAJE_EJECUCION_NO_DISPONIBLE =
   'La ejecución de código no está disponible en este servidor. En producción el código de los ' +
-  'alumnos sólo puede correr en contenedores (EJECUCION_CODIGO=podman o docker); ver sandbox/SETUP.md.';
+  'alumnos sólo puede correr en contenedores (EJECUCION_CODIGO=podman o docker); ver sandbox/SETUP.md. ' +
+  'En desarrollo, el modo local se habilita con PERMITIR_EJECUCION_EN_HOST=si.';
 
 export class EjecucionNoDisponibleError extends Error {
   constructor() {
@@ -163,7 +172,7 @@ export async function verificarEjecucionCodigo(): Promise<ModoEjecucion> {
       // múltiple, ventanas, notas) sigue funcionando; sólo la ejecución de código
       // responde 503 (ver requiereEjecucionDisponible).
       console.warn(
-        '⚠️  EJECUCION_CODIGO=local en producción: la ejecución de código de alumnos queda DESHABILITADA. ' +
+        '⚠️  EJECUCION_CODIGO=local sin PERMITIR_EJECUCION_EN_HOST=si, o en producción: la ejecución de código de alumnos queda DESHABILITADA. ' +
         'Configurá EJECUCION_CODIGO=podman o docker en un servidor con contenedores (ver sandbox/SETUP.md).'
       );
     }

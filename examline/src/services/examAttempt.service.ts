@@ -1,5 +1,5 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
-import { loadExamDatasets } from "./exam.service.ts";
+import { DatasetFaltanteError, loadExamDatasets } from "./exam.service.ts";
 import { isWindowOpenForAttempts } from "./examWindow.service.ts";
 import { getMinutosExtra, finConExtension } from "./examTimeExtension.service.ts";
 import { traducirRespuestaAlumno } from "../utils/ofuscacionOpciones.ts";
@@ -365,16 +365,26 @@ export async function prepareProgrammingFinishData(
   } else if (exam.testCases && Array.isArray(exam.testCases) && exam.testCases.length > 0) {
     // Los datasets de la parte (CSV/TXT) se dejan junto al código del alumno
     // para que open("archivo.csv") funcione igual que durante el examen.
-    const datasets = await loadExamDatasets(exam);
-    const { puntaje, testResults } = await evaluateProgrammingTestCases(
-      codigoParaEvaluar,
-      exam.lenguajeProgramacion as string,
-      exam.testCases as any[],
-      datasets
-    );
+    // Si falta un dataset, el intento queda sin puntaje automático para que lo
+    // corrija el profesor, en vez de sacar 0 por correr sin el archivo.
+    let datasets;
+    try {
+      datasets = await loadExamDatasets(exam);
+    } catch (error) {
+      if (!(error instanceof DatasetFaltanteError)) throw error;
+      console.warn(`Corrección automática omitida (${error.message}): examen ${attempt.examId}, alumno ${attempt.userId}`);
+    }
+    if (datasets) {
+      const { puntaje, testResults } = await evaluateProgrammingTestCases(
+        codigoParaEvaluar,
+        exam.lenguajeProgramacion as string,
+        exam.testCases as any[],
+        datasets
+      );
 
-    updateData.puntaje = puntaje;
-    updateData.testResults = testResults;
+      updateData.puntaje = puntaje;
+      updateData.testResults = testResults;
+    }
   }
 
   return { updateData };
@@ -609,14 +619,18 @@ async function loadAttemptForPartTransition(
     return { error: { status: 403, error: "No autorizado" } as PartAdvanceError };
   }
 
+  // Desde #52 no se crean intentos sin ventana; los viejos no se pueden seguir
+  // avanzando porque no hay inscripción ni horario contra los cuales validarlos
+  if (!attempt.examWindow) {
+    return { error: { status: 403, error: "Este intento no pertenece a ninguna ventana de examen" } as PartAdvanceError };
+  }
+
   const enrollmentError = await validateActiveAttemptEnrollment(prisma, userId, attempt.examWindowId);
   if (enrollmentError) return { error: enrollmentError };
 
-  if (attempt.examWindow) {
-    const minutosExtra = attempt.examWindow.sinTiempo ? 0 : await getMinutosExtra(prisma, attempt.examWindow.id, attempt.id);
-    if (!isWindowOpenForAttempts(attempt.examWindow, minutosExtra)) {
-      return { error: { status: 403, error: "El examen no está disponible en este momento" } as PartAdvanceError };
-    }
+  const minutosExtra = attempt.examWindow.sinTiempo ? 0 : await getMinutosExtra(prisma, attempt.examWindow.id, attempt.id);
+  if (!isWindowOpenForAttempts(attempt.examWindow, minutosExtra)) {
+    return { error: { status: 403, error: "El examen no está disponible en este momento" } as PartAdvanceError };
   }
 
   return { attempt };
@@ -745,37 +759,48 @@ export async function advancePart(
   puntajesPartes[attempt.currentPartIndex] = typeof partScore === 'number' ? partScore : null;
 
   if (!isLastPart) {
-    const updated = await prisma.examAttempt.update({
-      where: { id: attemptId },
-      data: {
-        partStatus: 'esperando_continuar',
-        respuestasBorrador: Prisma.DbNull,
-        puntajesPartes,
-        ...(partUpdateData.codigoProgramacion ? { codigoProgramacion: partUpdateData.codigoProgramacion } : {}),
-        ...(partScore !== undefined ? { puntaje: partScore } : {})
-      }
+    const updated = await actualizarSiNoCambio(prisma, attempt, {
+      partStatus: 'esperando_continuar',
+      respuestasBorrador: Prisma.DbNull,
+      puntajesPartes,
+      ...(partUpdateData.codigoProgramacion ? { codigoProgramacion: partUpdateData.codigoProgramacion } : {}),
+      ...(partScore !== undefined ? { puntaje: partScore } : {})
     });
+    if (!updated) return { error: { status: 409, error: "El intento cambió mientras tanto, recargá la página" } as PartAdvanceError };
     return { attempt: updated };
   }
 
   // Última parte: finalizar el intento completo con el promedio de todas las partes.
   const finalScore = calcularPuntajeFinal(puntajesPartes, partes.length);
 
-  const updated = await prisma.examAttempt.update({
-    where: { id: attemptId },
-    data: {
-      estado: 'finalizado',
-      partStatus: 'finalizada',
-      finishedAt: new Date(),
-      respuestasBorrador: Prisma.DbNull,
-      puntajesPartes,
-      ...(partUpdateData.codigoProgramacion ? { codigoProgramacion: partUpdateData.codigoProgramacion } : {}),
-      ...(partUpdateData.testResults ? { testResults: partUpdateData.testResults } : {}),
-      ...(finalScore !== undefined ? { puntaje: finalScore } : {})
-    }
+  const updated = await actualizarSiNoCambio(prisma, attempt, {
+    estado: 'finalizado',
+    partStatus: 'finalizada',
+    finishedAt: new Date(),
+    respuestasBorrador: Prisma.DbNull,
+    puntajesPartes,
+    ...(partUpdateData.codigoProgramacion ? { codigoProgramacion: partUpdateData.codigoProgramacion } : {}),
+    ...(partUpdateData.testResults ? { testResults: partUpdateData.testResults } : {}),
+    ...(finalScore !== undefined ? { puntaje: finalScore } : {})
   });
+  if (!updated) return { error: { status: 409, error: "El intento cambió mientras tanto, recargá la página" } as PartAdvanceError };
 
   return { attempt: updated };
+}
+
+// Actualiza el intento sólo si sigue como se leyó: con dos pedidos al mismo
+// tiempo, sólo uno cierra o avanza la parte (#96)
+async function actualizarSiNoCambio(
+  prisma: PrismaClient,
+  attempt: { id: number; currentPartIndex: number; partStatus: string },
+  data: Prisma.ExamAttemptUpdateManyMutationInput
+) {
+  const { count } = await prisma.examAttempt.updateMany({
+    where: { id: attempt.id, estado: 'en_progreso', currentPartIndex: attempt.currentPartIndex, partStatus: attempt.partStatus },
+    data
+  });
+  if (count !== 1) return null;
+  return prisma.examAttempt.findUnique({ where: { id: attempt.id } });
 }
 
 /**
@@ -818,13 +843,11 @@ export async function continueToNextPart(
     }
   }
 
-  const updated = await prisma.examAttempt.update({
-    where: { id: attemptId },
-    data: {
-      currentPartIndex: nextIndex,
-      partStatus: 'en_curso'
-    }
+  const updated = await actualizarSiNoCambio(prisma, attempt, {
+    currentPartIndex: nextIndex,
+    partStatus: 'en_curso'
   });
+  if (!updated) return { error: { status: 409, error: "El intento cambió mientras tanto, recargá la página" } as PartAdvanceError };
 
   return { attempt: updated };
 }
@@ -900,7 +923,7 @@ export async function saveDraftAnswers(
   userId: number,
   respuestas: any
 ) {
-  const attempt = await prisma.examAttempt.findUnique({ where: { id: attemptId } });
+  const attempt = await prisma.examAttempt.findUnique({ where: { id: attemptId }, include: { examWindow: true } });
 
   if (!attempt) {
     return { error: { status: 404, error: "Intento no encontrado" } as PartAdvanceError };
@@ -912,6 +935,12 @@ export async function saveDraftAnswers(
   if (enrollmentError) return { error: enrollmentError };
   if (attempt.estado !== 'en_progreso' || attempt.partStatus !== 'en_curso') {
     return { error: { status: 400, error: "El intento ya fue finalizado" } as PartAdvanceError };
+  }
+  if (attempt.examWindow) {
+    const minutosExtra = attempt.examWindow.sinTiempo ? 0 : await getMinutosExtra(prisma, attempt.examWindow.id, attempt.id);
+    if (!isWindowOpenForAttempts(attempt.examWindow, minutosExtra)) {
+      return { error: { status: 403, error: "El examen no está disponible en este momento" } as PartAdvanceError };
+    }
   }
   if (!respuestas || typeof respuestas !== 'object' || Array.isArray(respuestas)) {
     return { error: { status: 400, error: "Formato de respuestas inválido" } as PartAdvanceError };
@@ -1072,7 +1101,12 @@ export async function closeExamWindow(prisma: PrismaClient, windowId: number) {
  */
 export async function finalizarIntentosEnCurso(prisma: PrismaClient, windowId: number) {
   const intentosEnCurso = await prisma.examAttempt.findMany({
-    where: { examWindowId: windowId, estado: 'en_progreso' },
+    where: {
+      examWindowId: windowId,
+      estado: 'en_progreso',
+      // los dados de baja no se finalizan
+      user: { inscripciones: { some: { examWindowId: windowId, cancelledAt: null } } }
+    },
     select: { id: true }
   });
 

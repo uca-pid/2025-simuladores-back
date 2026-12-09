@@ -11,7 +11,14 @@ declare global {
   }
 }
 
-export const authenticateToken = (req: Request, res: Response, next: NextFunction) => {
+let prismaSesiones: PrismaClient | null = null;
+
+/** Lo llama index.ts: desde ahí authenticateToken también valida el token contra la base (#94). */
+export const usarBaseParaSesiones = (prisma: PrismaClient) => {
+  prismaSesiones = prisma;
+};
+
+export const authenticateToken = async (req: Request, res: Response, next: NextFunction) => {
   const authHeader = req.headers['authorization'];
   const token = authHeader && authHeader.split(' ')[1]; // Bearer TOKEN
 
@@ -30,8 +37,31 @@ export const authenticateToken = (req: Request, res: Response, next: NextFunctio
     });
   }
 
-  req.user = decoded;
-  next();
+  if (!prismaSesiones) {
+    req.user = decoded;
+    return next();
+  }
+
+  try {
+    const user = await prismaSesiones.user.findUnique({
+      where: { id: decoded.userId },
+      select: { rol: true, tokenVersion: true }
+    });
+    // Cuenta borrada, o contraseña reseteada después de emitir el token.
+    // Los tokens de antes de este cambio no traen versión y valen hasta que vencen.
+    if (!user || (decoded.tokenVersion !== undefined && decoded.tokenVersion !== user.tokenVersion)) {
+      return res.status(403).json({
+        error: 'Token inválido o expirado',
+        code: 'INVALID_TOKEN'
+      });
+    }
+    // El rol sale de la base: si se lo quitaron, deja de valer en el momento
+    req.user = { ...decoded, rol: user.rol };
+    next();
+  } catch (error) {
+    console.error('Error verificando la sesión:', error);
+    res.status(500).json({ error: 'Error verificando la sesión' });
+  }
 };
 
 export const requireRole = (allowedRoles: string[]) => {

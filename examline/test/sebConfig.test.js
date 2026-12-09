@@ -61,6 +61,10 @@ describe("SEB Config Key", () => {
     expect(settings.quitPassword.length).toBeGreaterThanOrEqual(32);
   });
 
+  it("deja la quitURL con la barra final que agrega el navegador (#74)", () => {
+    expect(sebSettingsDesde({ sebQuitUrl: "https://examline.test" }).quitUrl).toBe("https://examline.test/");
+  });
+
   it("calculates a key for the com plete generated SEB configuration", () => {
     const xml = buildSEBXml(
       {

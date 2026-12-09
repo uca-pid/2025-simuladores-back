@@ -14,10 +14,17 @@ import { saveReferenceSolutionFiles } from "./examFiles.service.ts";
  * esta función, el par legacy `datasetCsvUrl`/`datasetCsvNombre` (un solo archivo).
  *
  * Sólo se descargan urls de la cuenta de Cloudinary propia (ver
- * utils/datasets.ts, ticket #46). Ya no se leen rutas del disco: las urls que
- * no pasan la validación (incluidas rutas relativas de exámenes muy viejos) se
- * omiten con un aviso en el log.
+ * utils/datasets.ts, ticket #46). Ya no se leen rutas del disco. Si un dataset
+ * no pasa la validación (por ejemplo rutas de exámenes muy viejos) o no se puede
+ * descargar, se lanza DatasetFaltanteError en vez de correr sin el archivo.
  */
+export class DatasetFaltanteError extends Error {
+  constructor(nombre: unknown) {
+    super(`No se pudo cargar el dataset "${String(nombre)}" del examen. El profesor tiene que volver a subirlo.`);
+    this.name = "DatasetFaltanteError";
+  }
+}
+
 export async function loadExamDatasets(part: {
   datasetFiles?: unknown;
   datasetCsvUrl?: string | null;
@@ -36,20 +43,20 @@ export async function loadExamDatasets(part: {
   const datasets = await Promise.all(
     allEntries.map(async ({ url, nombre }) => {
       if (!esNombreDeDatasetValido(nombre) || !esUrlDeDatasetValida(url)) {
-        console.warn(`Dataset "${String(nombre)}" omitido: la url o el nombre no son válidos (ver utils/datasets.ts)`);
-        return null;
+        console.warn(`Dataset "${String(nombre)}" inválido: la url o el nombre no son válidos (ver utils/datasets.ts)`);
+        throw new DatasetFaltanteError(nombre);
       }
       try {
         const content = await descargarDataset(url);
         return { name: nombre, content };
       } catch (err) {
         console.error(`No se pudo leer el dataset "${nombre}" del examen:`, err);
-        return null;
+        throw new DatasetFaltanteError(nombre);
       }
     })
   );
 
-  return datasets.filter((d): d is { name: string; content: string } => d !== null);
+  return datasets;
 }
 
 /**

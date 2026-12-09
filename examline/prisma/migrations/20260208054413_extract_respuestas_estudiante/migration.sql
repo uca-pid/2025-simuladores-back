@@ -1,3 +1,12 @@
+/*
+  Warnings:
+
+  - You are about to drop the column `respuestas` on the `ExamAttempt` table. All the data in the column will be lost.
+
+*/
+-- AlterTable
+ALTER TABLE "public"."ExamAttempt" DROP COLUMN "respuestas";
+
 -- CreateTable
 CREATE TABLE "public"."RespuestaEstudiante" (
     "id" SERIAL NOT NULL,
@@ -7,23 +16,6 @@ CREATE TABLE "public"."RespuestaEstudiante" (
 
     CONSTRAINT "RespuestaEstudiante_pkey" PRIMARY KEY ("id")
 );
-
--- Copy legacy answer objects before removing the source column.
-INSERT INTO "public"."RespuestaEstudiante" ("attemptId", "preguntaId", "valor")
-SELECT
-    attempt."id",
-    question."id",
-    answers."value"
-FROM "public"."ExamAttempt" AS attempt
-CROSS JOIN LATERAL jsonb_each(
-    CASE
-        WHEN jsonb_typeof(attempt."respuestas") = 'object' THEN attempt."respuestas"
-        ELSE '{}'::jsonb
-    END
-) AS answers("key", "value")
-INNER JOIN "public"."Pregunta" AS question
-    ON question."id"::TEXT = answers."key"
-WHERE answers."key" ~ '^[0-9]+$';
 
 -- CreateIndex
 CREATE INDEX "RespuestaEstudiante_attemptId_idx" ON "public"."RespuestaEstudiante"("attemptId");
@@ -39,6 +31,3 @@ ALTER TABLE "public"."RespuestaEstudiante" ADD CONSTRAINT "RespuestaEstudiante_a
 
 -- AddForeignKey
 ALTER TABLE "public"."RespuestaEstudiante" ADD CONSTRAINT "RespuestaEstudiante_preguntaId_fkey" FOREIGN KEY ("preguntaId") REFERENCES "public"."Pregunta"("id") ON DELETE CASCADE ON UPDATE CASCADE;
-
--- The legacy JSON payload has been copied to the relational answer table.
-ALTER TABLE "public"."ExamAttempt" DROP COLUMN "respuestas";

@@ -93,6 +93,15 @@ describe("User routes", () => {
     }));
   });
 
+  it("rechaza un nombre que no es texto al actualizar el perfil", async () => {
+    mockAuthenticatedUser = { userId: 5, rol: "student" };
+
+    const response = await request(app).put("/users/5").send({ nombre: { set: "x" } });
+
+    expect(response.statusCode).toBe(400);
+    expect(prismaMock.user.update).not.toHaveBeenCalled();
+  });
+
   it("normalizes email casing and returns the same signup response for existing and new accounts", async () => {
     prismaMock.user.findFirst
       .mockResolvedValueOnce({ id: 3 })

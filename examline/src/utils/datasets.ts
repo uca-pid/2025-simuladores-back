@@ -78,7 +78,9 @@ export function esNombreDeDatasetValido(nombre: unknown): boolean {
     nombre !== ".." &&
     path.basename(nombre) === nombre &&
     !nombre.includes("/") &&
-    !nombre.includes("\\")
+    !nombre.includes("\\") &&
+    // Con un \u0000 u otro carácter de control writeFile falla en cada ejecución
+    !/[\u0000-\u001f\u007f]/.test(nombre)
   );
 }
 

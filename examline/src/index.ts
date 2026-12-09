@@ -16,6 +16,7 @@ import { createServer } from 'http';
 import addRoutes from './routes'; // Asegúrate de que esta ruta sea correcta
 import { verificarEjecucionCodigo } from './services/codeExecution.service.ts';
 import { createCorsOptions, errorHandler } from './middleware/httpSecurity.ts';
+import { usarBaseParaSesiones } from './middleware/auth.ts';
 import { verificarSecretoMezcla } from './utils/seededShuffle.ts';
 
 dns.setDefaultResultOrder('ipv4first');
@@ -57,8 +58,17 @@ const prisma = new PrismaClient({ adapter }).$extends({
     },
   },
 }) as unknown as PrismaClient;
+usarBaseParaSesiones(prisma);
 const app = express();
 const httpServer = createServer(app);
+
+// Detrás de un proxy (Render, balanceador de AWS) la IP del alumno llega en
+// X-Forwarded-For. TRUST_PROXY es la cantidad de proxies delante del backend;
+// sin la variable no se confía en ninguno.
+const trustProxy = Number(process.env.TRUST_PROXY || 0);
+if (Number.isInteger(trustProxy) && trustProxy > 0) {
+  app.set('trust proxy', trustProxy);
+}
 
 // Espera a que la base de datos esté disponible antes de aceptar tráfico.
 // Neon (plan free) suspende el compute cuando está inactivo; la primera

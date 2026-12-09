@@ -97,6 +97,11 @@ alumno en el mismo servidor, como proceso hijo.
 > Para habilitar los exámenes de programación en producción hay que usar un
 > servidor con Podman o Docker (este documento).
 >
+> Fuera de producción, el modo local también hay que pedirlo a propósito con
+> `PERMITIR_EJECUCION_EN_HOST=si` (por ejemplo en el `.env` de desarrollo). Sin
+> esa variable la ejecución queda deshabilitada igual que en producción, así
+> un servidor donde no se configuró `NODE_ENV` no corre código en el host.
+>
 > Si en algún momento se corrió código de alumnos en modo local en un entorno
 > con secretos reales, hay que rotarlos: `JWT_SECRET`, la contraseña de la
 > base y la clave de Cloudinary.
