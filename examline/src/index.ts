@@ -16,6 +16,7 @@ import { createServer } from 'http';
 import addRoutes from './routes'; // Asegúrate de que esta ruta sea correcta
 import { verificarEjecucionCodigo } from './services/codeExecution.service.ts';
 import { createCorsOptions, errorHandler } from './middleware/httpSecurity.ts';
+import { usarBaseParaSesiones } from './middleware/auth.ts';
 import { verificarSecretoMezcla } from './utils/seededShuffle.ts';
 
 dns.setDefaultResultOrder('ipv4first');
@@ -57,6 +58,7 @@ const prisma = new PrismaClient({ adapter }).$extends({
     },
   },
 }) as unknown as PrismaClient;
+usarBaseParaSesiones(prisma);
 const app = express();
 const httpServer = createServer(app);
 

@@ -190,7 +190,7 @@ const ExamStartRoute = (prisma: PrismaClient) => {
 
     const user = await prisma.user.findUnique({
       where: { id: exchange.userId },
-      select: { id: true, email: true, nombre: true, rol: true },
+      select: { id: true, email: true, nombre: true, rol: true, tokenVersion: true },
     })
     if (!user || user.rol !== "student") {
       return res.status(403).json({ error: "Usuario no válido para esta sesión" })
@@ -214,11 +214,14 @@ const ExamStartRoute = (prisma: PrismaClient) => {
       nombre: user.nombre,
       rol: user.rol,
       sebExchangeCodeId: exchange.id,
+      tokenVersion: user.tokenVersion,
+      sesionDesde: Math.floor(Date.now() / 1000),
     })
     // La misma quitURL del .seb, para que el front pueda cerrar SEB (#74)
     const sebSettings = await getExamWindowSEBSettings(prisma, exchange.examWindowId)
     res.setHeader("Cache-Control", "no-store")
-    res.json({ token, user, quitUrl: sebSettings?.quitUrl ?? null })
+    const { tokenVersion: _tokenVersion, ...datosUsuario } = user
+    res.json({ token, user: datosUsuario, quitUrl: sebSettings?.quitUrl ?? null })
     if (process.env.NODE_ENV !== "production") {
       console.info("[SEB exchange] accepted")
     }

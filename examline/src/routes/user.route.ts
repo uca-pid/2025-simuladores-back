@@ -1,7 +1,7 @@
 import { type PrismaClient } from "@prisma/client";
 import { Router } from "express";
 import crypto from "crypto";
-import { generateToken, refreshToken } from "../utils/jwt.ts";
+import { generateToken, refreshToken, SESION_MAXIMA_HORAS } from "../utils/jwt.ts";
 import { authenticateToken, requireRole } from "../middleware/auth.ts";
 import { loginRateLimit, signupRateLimit, forgotPasswordRateLimit } from "../middleware/rateLimit.ts";
 import { sendPasswordResetEmail } from "../utils/email.ts";
@@ -173,7 +173,11 @@ router.post('/login', loginRateLimit, async (req, res) => {
       rol: user.rol,
     };
 
-    const token = generateToken(tokenPayload);
+    const token = generateToken({
+      ...tokenPayload,
+      tokenVersion: user.tokenVersion,
+      sesionDesde: Math.floor(Date.now() / 1000),
+    });
 
     return res.json({
       message: 'Login exitoso',
@@ -264,6 +268,8 @@ router.post('/login', loginRateLimit, async (req, res) => {
           password: passwordHash,
           resetToken: null,
           resetTokenExpiry: null,
+          // Cierra las sesiones abiertas: un token robado deja de servir (#94)
+          tokenVersion: { increment: 1 },
         },
       });
 
@@ -286,11 +292,18 @@ router.post('/login', loginRateLimit, async (req, res) => {
       // cambió de rol, datos desactualizados).
       const user = await prisma.user.findUnique({
         where: { id: req.user.userId },
-        select: { id: true, nombre: true, email: true, rol: true },
+        select: { id: true, nombre: true, email: true, rol: true, tokenVersion: true },
       });
 
       if (!user) {
         return res.status(401).json({ error: 'Usuario no encontrado' });
+      }
+
+      // Límite absoluto: pasadas SESION_MAXIMA_HORAS desde el login no se renueva (#94).
+      // Los tokens viejos no traen sesionDesde y cuentan desde que se emitieron.
+      const sesionDesde = req.user.sesionDesde ?? (req.user as { iat?: number }).iat ?? 0;
+      if (Date.now() / 1000 - sesionDesde > SESION_MAXIMA_HORAS * 60 * 60) {
+        return res.status(401).json({ error: 'La sesión venció, volvé a iniciar sesión', code: 'SESSION_EXPIRED' });
       }
 
       const tokenPayload = {
@@ -303,7 +316,12 @@ router.post('/login', loginRateLimit, async (req, res) => {
       // Si la sesión venía de un intercambio SEB, el token nuevo conserva ese
       // vínculo: sin él, al primer refresh el alumno que rinde con SEB recibía
       // 403 en draft/advance/files (se había perdido al mergear #57 con #49).
-      const newToken = refreshToken({ ...tokenPayload, sebExchangeCodeId: req.user.sebExchangeCodeId });
+      const newToken = refreshToken({
+        ...tokenPayload,
+        sebExchangeCodeId: req.user.sebExchangeCodeId,
+        tokenVersion: user.tokenVersion,
+        sesionDesde,
+      });
 
       res.json({
         message: 'Token renovado exitosamente',

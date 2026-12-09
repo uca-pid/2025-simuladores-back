@@ -107,3 +107,37 @@ describe('POST /users/refresh-token (sin mockear jsonwebtoken)', () => {
     expect(res.statusCode).toBe(401);
   });
 });
+
+describe('límite y revocación de la sesión (#94)', () => {
+  const { authenticateToken, usarBaseParaSesiones } = require('../src/middleware/auth');
+
+  it('no renueva un token cuya sesión empezó hace más de 12 horas', async () => {
+    const token = generateToken({
+      userId: 1, email: 'juan@b.com', nombre: 'Juan', rol: 'student',
+      sesionDesde: Math.floor(Date.now() / 1000) - 13 * 60 * 60,
+    });
+
+    const res = await request(app).post('/users/refresh-token').set('Authorization', `Bearer ${token}`);
+
+    expect(res.statusCode).toBe(401);
+    expect(res.body.code).toBe('SESSION_EXPIRED');
+  });
+
+  it('rechaza el token si la versión cambió y toma el rol de la base', async () => {
+    const prisma = { user: { findUnique: jest.fn() } };
+    usarBaseParaSesiones(prisma);
+    const protegido = express();
+    protegido.get('/yo', authenticateToken, (req, res) => res.json({ rol: req.user.rol }));
+    const token = generateToken({ userId: 1, email: 'juan@b.com', nombre: 'Juan', rol: 'professor', tokenVersion: 0 });
+
+    prisma.user.findUnique.mockResolvedValueOnce({ rol: 'student', tokenVersion: 1 });
+    const revocado = await request(protegido).get('/yo').set('Authorization', `Bearer ${token}`);
+
+    prisma.user.findUnique.mockResolvedValueOnce({ rol: 'student', tokenVersion: 0 });
+    const vigente = await request(protegido).get('/yo').set('Authorization', `Bearer ${token}`);
+
+    expect(revocado.statusCode).toBe(403);
+    expect(revocado.body.code).toBe('INVALID_TOKEN');
+    expect(vigente.body.rol).toBe('student');
+  });
+});
