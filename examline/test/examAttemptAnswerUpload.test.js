@@ -34,8 +34,31 @@ jest.mock("../src/services/examAttempt.service.ts", () => ({
 }));
 
 const prismaMock = {
-  examAttempt: { findUnique: jest.fn() },
+  examAttempt: { findUnique: jest.fn(), updateMany: jest.fn() },
 };
+
+const ventanaAbierta = { id: 3, usaSEB: false, activa: true, sinTiempo: true, estado: "en_curso" };
+const intentoEnCurso = (cambios = {}) => ({
+  id: 8,
+  userId: 7,
+  examId: 2,
+  examWindowId: 3,
+  estado: "en_progreso",
+  partStatus: "en_curso",
+  currentPartIndex: 0,
+  ordenPreguntas: null,
+  exam: { usaSEB: false, partes: [{ preguntas: [{ id: 1, tipo: "file_upload" }] }] },
+  examWindow: ventanaAbierta,
+  ...cambios,
+});
+
+const subirPdf = () => request(app)
+  .post("/exam-attempts/upload-answer-file")
+  .field("attemptId", "8")
+  .attach("archivo", Buffer.from("%PDF-1.7\nanswer"), {
+    filename: "respuesta.pdf",
+    contentType: "application/pdf",
+  });
 
 const app = express();
 app.use(express.json());
@@ -45,14 +68,8 @@ describe("student answer file uploads", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     attemptService.validateActiveAttemptEnrollment.mockResolvedValue(null);
-    prismaMock.examAttempt.findUnique.mockResolvedValue({
-      userId: 7,
-      examId: 2,
-      examWindowId: 3,
-      estado: "en_progreso",
-      exam: { usaSEB: false },
-      examWindow: { usaSEB: false },
-    });
+    prismaMock.examAttempt.findUnique.mockResolvedValue(intentoEnCurso());
+    prismaMock.examAttempt.updateMany.mockResolvedValue({ count: 1 });
     cloudinary.uploader.upload_stream.mockImplementation((options, callback) => ({
       end: jest.fn(() => callback(null, { public_id: "student-answer-files/answer.pdf" })),
     }));
@@ -96,14 +113,7 @@ describe("student answer file uploads", () => {
   });
 
   it("rejects uploads for attempts that have already finished", async () => {
-    prismaMock.examAttempt.findUnique.mockResolvedValue({
-      userId: 7,
-      examId: 2,
-      examWindowId: 3,
-      estado: "finalizado",
-      exam: { usaSEB: false },
-      examWindow: { usaSEB: false },
-    });
+    prismaMock.examAttempt.findUnique.mockResolvedValue(intentoEnCurso({ estado: "finalizado" }));
 
     const response = await request(app)
       .post("/exam-attempts/upload-answer-file")
@@ -132,6 +142,36 @@ describe("student answer file uploads", () => {
       });
 
     expect(response.statusCode).toBe(403);
+    expect(cloudinary.uploader.upload_stream).not.toHaveBeenCalled();
+  });
+
+  it("rechaza la subida si el examen ya no está disponible", async () => {
+    prismaMock.examAttempt.findUnique.mockResolvedValue(intentoEnCurso({ examWindow: { ...ventanaAbierta, estado: "finalizada" } }));
+
+    const response = await subirPdf();
+
+    expect(response.statusCode).toBe(403);
+    expect(cloudinary.uploader.upload_stream).not.toHaveBeenCalled();
+  });
+
+  it("rechaza la subida si la parte en curso no tiene preguntas de archivo", async () => {
+    prismaMock.examAttempt.findUnique.mockResolvedValue(intentoEnCurso({
+      exam: { usaSEB: false, partes: [{ preguntas: [{ id: 1, tipo: "multiple_choice" }] }] },
+    }));
+
+    const response = await subirPdf();
+
+    expect(response.statusCode).toBe(400);
+    expect(cloudinary.uploader.upload_stream).not.toHaveBeenCalled();
+  });
+
+  it("rechaza la subida cuando el intento llegó al máximo de archivos", async () => {
+    prismaMock.examAttempt.updateMany.mockResolvedValue({ count: 0 });
+
+    const response = await subirPdf();
+
+    expect(response.statusCode).toBe(400);
+    expect(response.body.error).toMatch(/máximo/);
     expect(cloudinary.uploader.upload_stream).not.toHaveBeenCalled();
   });
 });

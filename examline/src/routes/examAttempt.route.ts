@@ -18,6 +18,8 @@ import {
   esRespuestaCorrecta,
 } from "../services/examAttempt.service.ts";
 import { ocultarSecretosSEB } from "../services/exam.service.ts";
+import { isWindowOpenForAttempts } from "../services/examWindow.service.ts";
+import { getMinutosExtra } from "../services/examTimeExtension.service.ts";
 import { preguntasDelIntento } from "../utils/preguntasDelIntento.ts";
 
 const ALLOWED_ANSWER_FILE_TYPES: Record<string, string> = {
@@ -26,6 +28,8 @@ const ALLOWED_ANSWER_FILE_TYPES: Record<string, string> = {
   "image/png": ".png",
   "image/webp": ".webp",
 };
+
+const MAX_ARCHIVOS_POR_INTENTO = 20;
 
 const answerFileUpload = multer({
   storage: multer.memoryStorage(),
@@ -169,12 +173,21 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
           const attempt = await prisma.examAttempt.findUnique({
             where: { id: attemptId },
             select: {
+              id: true,
               userId: true,
               examId: true,
               examWindowId: true,
               estado: true,
-              exam: { select: { usaSEB: true } },
-              examWindow: { select: { usaSEB: true } },
+              partStatus: true,
+              currentPartIndex: true,
+              ordenPreguntas: true,
+              exam: {
+                select: {
+                  usaSEB: true,
+                  partes: { select: { preguntas: { select: { id: true, tipo: true } } }, orderBy: { orden: 'asc' } }
+                }
+              },
+              examWindow: true,
             }
           });
           if (!attempt) return res.status(404).json({ error: "Intento no encontrado" });
@@ -183,14 +196,33 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
           }
           const enrollmentError = await validateActiveAttemptEnrollment(prisma, req.user!.userId, attempt.examWindowId);
           if (enrollmentError) return res.status(enrollmentError.status).json({ error: enrollmentError.error });
-          if (attempt.estado !== "en_progreso") {
+          if (attempt.estado !== "en_progreso" || attempt.partStatus !== "en_curso") {
             return res.status(409).json({ error: "El intento ya fue finalizado" });
           }
+          if (!attempt.examWindow) {
+            return res.status(403).json({ error: "Este intento no pertenece a ninguna ventana de examen" });
+          }
+          const minutosExtra = attempt.examWindow.sinTiempo ? 0 : await getMinutosExtra(prisma, attempt.examWindow.id, attempt.id);
+          if (!isWindowOpenForAttempts(attempt.examWindow, minutosExtra)) {
+            return res.status(403).json({ error: "El examen no está disponible en este momento" });
+          }
+          const parte = attempt.exam.partes[attempt.currentPartIndex];
+          if (!parte || !preguntasDelIntento(parte.preguntas, attempt.ordenPreguntas).some(p => p.tipo === "file_upload")) {
+            return res.status(400).json({ error: "Esta parte del examen no tiene preguntas para subir archivos" });
+          }
 
-          const sebError = (attempt.examWindow ? attempt.examWindow.usaSEB : attempt.exam.usaSEB)
+          const sebError = attempt.examWindow.usaSEB
             ? await validateSEBRequest(prisma, req, attempt.examId, attempt.examWindowId)
             : null;
           if (sebError) return res.status(403).json({ error: sebError });
+
+          const cupo = await prisma.examAttempt.updateMany({
+            where: { id: attempt.id, archivosSubidos: { lt: MAX_ARCHIVOS_POR_INTENTO } },
+            data: { archivosSubidos: { increment: 1 } }
+          });
+          if (cupo.count !== 1) {
+            return res.status(400).json({ error: `Llegaste al máximo de ${MAX_ARCHIVOS_POR_INTENTO} archivos para este examen` });
+          }
 
           const ext = ALLOWED_ANSWER_FILE_TYPES[req.file.mimetype];
           const publicId = `${req.user!.userId}-${Date.now()}-${Math.round(Math.random() * 1e9)}${ext}`;
