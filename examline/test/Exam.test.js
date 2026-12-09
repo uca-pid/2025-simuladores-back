@@ -36,6 +36,7 @@ const prismaMock = {
 // createExam corre dentro de una transacción; el mock simplemente ejecuta el
 // callback pasándole el mismo prismaMock como cliente transaccional (tx).
 prismaMock.$transaction = jest.fn((callback) => callback(prismaMock));
+prismaMock.$executeRaw = jest.fn();
 
 // Mock authentication middleware
 jest.mock('../src/middleware/auth', () => ({

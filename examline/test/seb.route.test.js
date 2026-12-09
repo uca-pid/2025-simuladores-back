@@ -57,6 +57,7 @@ const prismaMock = {
   },
   sEBExchangeCode: {
     create: jest.fn(),
+    deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
     findUnique: jest.fn(),
     updateMany: jest.fn(),
   },
@@ -214,6 +215,9 @@ describe("SEB download and exchange error handling", () => {
         examWindowId: 8,
         codeHash: expect.stringMatching(/^[a-f0-9]{64}$/),
       }),
+    });
+    expect(prismaMock.sEBExchangeCode.deleteMany).toHaveBeenCalledWith({
+      where: { expiresAt: { lt: expect.any(Date) } },
     });
     expect(prismaMock.sEBConfigFile.create).toHaveBeenCalledTimes(1);
   });

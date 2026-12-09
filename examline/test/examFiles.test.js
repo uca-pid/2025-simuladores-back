@@ -15,7 +15,8 @@ const prismaMock = {
   examWindow: { findFirst: jest.fn(), findUnique: jest.fn() },
   examAttempt: { findFirst: jest.fn() },
   examTimeExtension: { findMany: jest.fn() },
-  $transaction: jest.fn(),
+  $executeRaw: jest.fn(),
+  $transaction: jest.fn((fn) => fn(prismaMock)),
 };
 
 // Intento del alumno en una parte de programación en curso, con la ventana abierta

@@ -56,7 +56,8 @@ async function main() {
       return;
     }
 
-    const user = await prisma.user.findUnique({ where: { email } });
+    // Sin distinguir mayúsculas: hay cuentas viejas guardadas con mayúsculas
+    const user = await prisma.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' } } });
     if (!user) {
       console.error(`No existe una cuenta con el email ${email}. La persona tiene que registrarse primero.`);
       process.exitCode = 1;

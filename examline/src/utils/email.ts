@@ -24,8 +24,11 @@ export const sendPasswordResetEmail = async (to: string, nombre: string, token: 
 
   if (!resend) {
     // Sin API key configurada: no se envía el email, pero no rompe el flujo (dev/local).
+    // En producción el link no va al log: con él cualquiera cambia la contraseña.
     console.warn(
-      `[email] RESEND_API_KEY no configurada. Link de recuperación para ${to}: ${resetUrl}`
+      process.env.NODE_ENV === 'production'
+        ? `[email] RESEND_API_KEY no configurada. No se envió el link de recuperación para ${to}`
+        : `[email] RESEND_API_KEY no configurada. Link de recuperación para ${to}: ${resetUrl}`
     );
     return;
   }

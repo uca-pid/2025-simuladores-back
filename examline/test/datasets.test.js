@@ -67,7 +67,7 @@ describe('esNombreDeDatasetValido', () => {
   it('acepta un nombre de archivo simple', () => {
     expect(esNombreDeDatasetValido('vuelos.csv')).toBe(true);
   });
-  it.each(['', '.', '..', '../x.csv', 'dir/x.csv', '..\\x.csv', '/etc/passwd', 'a'.repeat(256)])(
+  it.each(['', '.', '..', '../x.csv', 'dir/x.csv', '..\\x.csv', '/etc/passwd', 'a'.repeat(256), 'x\u0000y.csv', 'x\ny.csv'])(
     'rechaza %p', (nombre) => {
       expect(esNombreDeDatasetValido(nombre)).toBe(false);
     }

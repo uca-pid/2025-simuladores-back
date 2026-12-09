@@ -124,6 +124,11 @@ const ExamStartRoute = (prisma: PrismaClient) => {
         expiresAt: new Date(Date.now() + 10 * 60 * 1000),
       }
     })
+    // Los códigos viejos ya no sirven: se borran los de más de una semana. Los
+    // recientes no, porque la sesión de SEB los sigue consultando (#98)
+    await prisma.sEBExchangeCode.deleteMany({
+      where: { expiresAt: { lt: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) } }
+    }).catch((error) => console.error("Error borrando códigos de SEB viejos:", error))
 
     const fileName = `examen_${examId}_${windowId}_${crypto.randomUUID()}.seb`
     const fileId = crypto.randomBytes(32).toString("hex")

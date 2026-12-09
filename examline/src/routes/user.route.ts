@@ -91,6 +91,11 @@ const UserRoute = (prisma: PrismaClient) => {
         return res.status(400).json({ error: errorPassword });
       }
 
+      // La contraseña llega tal cual (por HTTPS) y se hashea sólo acá (ver utils/password.ts).
+      // Se hashea antes de buscar la cuenta para que la respuesta tarde lo mismo
+      // exista o no, y no se pueda saber qué emails están registrados.
+      const passwordHash = await hashearPassword(password);
+
       const existingUser = await prisma.user.findFirst({
         where: { email: { equals: normalizedEmail, mode: "insensitive" } },
         select: { id: true },
@@ -100,9 +105,6 @@ const UserRoute = (prisma: PrismaClient) => {
           message: "Si el correo estaba disponible, la cuenta se registró. Iniciá sesión para continuar.",
         });
       }
-
-      // La contraseña llega tal cual (por HTTPS) y se hashea sólo acá (ver utils/password.ts)
-      const passwordHash = await hashearPassword(password);
 
       await prisma.user.create({
         data: {
@@ -324,11 +326,16 @@ router.post('/login', loginRateLimit, async (req, res) => {
       return res.status(403).json({ error: 'No tienes permisos para actualizar este usuario' });
     }
 
+    // Sólo texto: un objeto como {"set": "x"} llegaría a Prisma como operador
+    if (nombre !== undefined && (typeof nombre !== 'string' || !nombre.trim())) {
+      return res.status(400).json({ error: 'El nombre debe ser un texto no vacío' });
+    }
+
     const user = await prisma.user.findUnique({ where: { id: targetUserId } });
     if (!user) return res.status(404).json({ error: 'Usuario no encontrado' });
 
     const dataToUpdate: any = {};
-    if (nombre) dataToUpdate.nombre = nombre;
+    if (nombre) dataToUpdate.nombre = nombre.trim();
 
     // Cambiar contraseña
     if (password !== undefined && password !== "") {
