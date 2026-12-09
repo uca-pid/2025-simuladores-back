@@ -679,8 +679,10 @@ describe("updateWindowStatuses", () => {
           id: 7, estado: "en_curso", sinTiempo: false, fechaInicio: haceUnaHora, duracion: 30,
           exam: { id: 1, titulo: "Parcial", profesorId: 2 }, extensionesTiempo: [],
         }]),
-        update: jest.fn().mockResolvedValue({}),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
+      $queryRaw: jest.fn().mockResolvedValue([{ ok: true }]),
+      $transaction: jest.fn((fn) => fn(prisma)),
       examAttempt: {
         findMany: jest.fn().mockResolvedValue([{ id: 5 }]),
         findUnique: jest.fn().mockResolvedValue({
@@ -695,13 +697,43 @@ describe("updateWindowStatuses", () => {
     // La finalización corre en segundo plano: esperar a que termine
     for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve));
 
-    expect(prisma.examWindow.update).toHaveBeenCalledWith({ where: { id: 7 }, data: { estado: "finalizada" } });
+    expect(prisma.examWindow.updateMany).toHaveBeenCalledWith({ where: { id: 7, estado: "en_curso" }, data: { estado: "finalizada" } });
     expect(prisma.examAttempt.findMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: expect.objectContaining({ examWindowId: 7, estado: "en_progreso" }) })
     );
     expect(prisma.examAttempt.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ where: { id: 5, estado: "en_progreso" }, data: expect.objectContaining({ estado: "finalizado" }) })
     );
+  });
+});
+
+describe("finalizarIntentosDeVentanaVencida", () => {
+  it("si otra instancia tiene el lock de la ventana, no corrige nada", async () => {
+    const { finalizarIntentosDeVentanaVencida } = await import("../src/services/examWindow.service.ts");
+    const prisma = {
+      $queryRaw: jest.fn().mockResolvedValue([{ ok: false }]),
+      $transaction: jest.fn((fn) => fn(prisma)),
+      examAttempt: { findMany: jest.fn() },
+    };
+
+    await finalizarIntentosDeVentanaVencida(prisma, 8);
+
+    expect(prisma.examAttempt.findMany).not.toHaveBeenCalled();
+  });
+
+  it("retoma las ventanas finalizadas que quedaron con intentos en curso", async () => {
+    const { retomarVentanasSinFinalizar } = await import("../src/services/examWindow.service.ts");
+    const prisma = {
+      examWindow: { findMany: jest.fn().mockResolvedValue([{ id: 9 }]) },
+      $queryRaw: jest.fn().mockResolvedValue([{ ok: true }]),
+      $transaction: jest.fn((fn) => fn(prisma)),
+      examAttempt: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+
+    await retomarVentanasSinFinalizar(prisma);
+
+    expect(prisma.examWindow.findMany.mock.calls[0][0].where).toEqual({ estado: "finalizada", intentos: { some: { estado: "en_progreso" } } });
+    expect(prisma.examAttempt.findMany.mock.calls[0][0].where.examWindowId).toBe(9);
   });
 });
 
