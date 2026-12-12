@@ -2,11 +2,11 @@
 import request from "supertest";
 import express from "express";
 import ExamWindowRoute from "../src/routes/examWindow.route";
-import { finalizarIntentosEnCurso } from "../src/services/examAttempt.service.ts";
+import { finalizarIntentosDeVentanaVencida } from "../src/services/examWindow.service.ts";
 
-jest.mock("../src/services/examAttempt.service.ts", () => ({
-  ...jest.requireActual("../src/services/examAttempt.service.ts"),
-  finalizarIntentosEnCurso: jest.fn(),
+jest.mock("../src/services/examWindow.service.ts", () => ({
+  ...jest.requireActual("../src/services/examWindow.service.ts"),
+  finalizarIntentosDeVentanaVencida: jest.fn(),
 }));
 
 jest.mock("../src/middleware/auth.ts", () => ({
@@ -25,6 +25,9 @@ const prismaMock = {
     findFirst: jest.fn(),
     update: jest.fn(),
     updateMany: jest.fn(),
+  },
+  examAttempt: {
+    count: jest.fn(),
   },
 };
 
@@ -69,17 +72,52 @@ describe("PUT /exam-windows/:id", () => {
     prismaMock.examWindow.update.mockResolvedValue({ id: 7, estado: "finalizada" });
   });
 
-  it("finaliza los intentos en curso al pasar la ventana a finalizada", async () => {
+  it("finaliza los intentos en curso al pasar la ventana a finalizada, sin esperar la corrección (#97)", async () => {
+    // Una corrección que no termina nunca no puede dejar colgado el pedido
+    finalizarIntentosDeVentanaVencida.mockReturnValue(new Promise(() => {}));
+
     const res = await request(app).put("/exam-windows/7").send({ estado: "finalizada" });
 
     expect(res.statusCode).toBe(200);
-    expect(finalizarIntentosEnCurso).toHaveBeenCalledWith(prismaMock, 7);
+    expect(finalizarIntentosDeVentanaVencida).toHaveBeenCalledWith(prismaMock, 7);
   });
 
   it("no finaliza intentos si no cambia el estado", async () => {
     const res = await request(app).put("/exam-windows/7").send({ nombre: "Turno tarde" });
 
     expect(res.statusCode).toBe(200);
-    expect(finalizarIntentosEnCurso).not.toHaveBeenCalled();
+    expect(finalizarIntentosDeVentanaVencida).not.toHaveBeenCalled();
+  });
+});
+
+describe("POST /exam-windows/:id/cerrar", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    prismaMock.examWindow.findFirst.mockResolvedValue({ id: 7, estado: "en_curso" });
+    prismaMock.examWindow.update.mockResolvedValue({ id: 7, estado: "finalizada" });
+    prismaMock.examAttempt.count.mockResolvedValue(40);
+    finalizarIntentosDeVentanaVencida.mockReturnValue(new Promise(() => {}));
+  });
+
+  it("cierra el examen y responde sin esperar la corrección de los intentos en curso (#97)", async () => {
+    const res = await request(app).post("/exam-windows/7/cerrar");
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.total).toBe(40);
+    expect(res.body.message).toMatch(/corrigiendo 40 intentos/);
+    expect(prismaMock.examWindow.update).toHaveBeenCalledWith({ where: { id: 7 }, data: { estado: "finalizada" } });
+    expect(finalizarIntentosDeVentanaVencida).toHaveBeenCalledWith(prismaMock, 7);
+  });
+
+  it("no cuenta a los alumnos dados de baja como intentos en corrección", async () => {
+    await request(app).post("/exam-windows/7/cerrar");
+
+    expect(prismaMock.examAttempt.count).toHaveBeenCalledWith({
+      where: {
+        examWindowId: 7,
+        estado: "en_progreso",
+        user: { inscripciones: { some: { examWindowId: 7, cancelledAt: null } } },
+      },
+    });
   });
 });

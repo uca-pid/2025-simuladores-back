@@ -50,3 +50,7 @@ Para que el profesor pueda revisarlos, el back marca los intentos con señales d
 - Mandó el header del Config Key sin el de la Browser Exam Key (`X-SafeExamBrowser-RequestHash`), que SEB para Windows siempre manda.
 
 Las alertas se ven en el panel de alumnos en curso y en la corrección. Alguien cuidadoso puede evitarlas: sirven para detectar al que lo hace mal, no para impedirlo.
+
+## Ejecución de código
+
+Los programas de los alumnos (el botón Ejecutar y la corrección automática) esperan su turno en una cola: corren como máximo `MAX_EJECUCIONES_SIMULTANEAS` a la vez, por defecto la cantidad de núcleos menos uno. Al cerrar un examen, los intentos que seguían en curso se corrigen en segundo plano y las notas no se pueden publicar hasta que termine (#97).

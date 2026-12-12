@@ -78,6 +78,17 @@ describe("PUT /exam-windows/:windowId/publicar-notas", () => {
     });
   });
 
+  it("no publica mientras se corrigen los intentos que quedaron en curso al cerrar (#97)", async () => {
+    prismaMock.examWindow.findUnique.mockResolvedValue(ventana("finalizada"));
+    prismaMock.examAttempt.count.mockImplementation(({ where }) => Promise.resolve(where.estado === "en_progreso" ? 3 : 0));
+
+    const res = await request(app).put("/exam-windows/7/publicar-notas").send({ notasPublicadas: true });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.error).toMatch(/corrigiendo 3 intentos/);
+    expect(prismaMock.examWindow.update).not.toHaveBeenCalled();
+  });
+
   it("se pueden ocultar las notas aunque la ventana siga abierta", async () => {
     prismaMock.examWindow.findUnique.mockResolvedValue(ventana("en_curso"));
 

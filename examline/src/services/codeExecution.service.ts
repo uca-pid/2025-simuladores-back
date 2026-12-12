@@ -44,6 +44,36 @@ const LIMITE_ARCHIVO_KB = 10 * 1024;
 // también los procesos hijos que lance el alumno. En Windows (desarrollo) no aplica.
 const ES_LINUX = process.platform !== 'win32';
 
+// Programas de alumnos corriendo a la vez en este servidor (#97). En un examen
+// grande, las corridas de los alumnos y la corrección automática esperan su turno
+// en vez de arrancar todas juntas y saturar el servidor.
+let ejecucionesEnCurso = 0;
+const ejecucionesEnEspera: Array<() => void> = [];
+
+export function maxEjecucionesSimultaneas(): number {
+  const configurado = Number(process.env.MAX_EJECUCIONES_SIMULTANEAS);
+  if (Number.isInteger(configurado) && configurado > 0) return configurado;
+  // Por defecto deja un núcleo libre para el back y la base
+  return Math.max(1, os.cpus().length - 1);
+}
+
+export async function conTurnoDeEjecucion<T>(ejecutar: () => Promise<T>): Promise<T> {
+  if (ejecucionesEnCurso < maxEjecucionesSimultaneas()) {
+    ejecucionesEnCurso++;
+  } else {
+    // Al terminar, la ejecución anterior le pasa su lugar a esta
+    await new Promise<void>(resolve => ejecucionesEnEspera.push(resolve));
+  }
+
+  try {
+    return await ejecutar();
+  } finally {
+    const siguiente = ejecucionesEnEspera.shift();
+    if (siguiente) siguiente();
+    else ejecucionesEnCurso--;
+  }
+}
+
 /**
  * Dónde corre el código de los alumnos (variable EJECUCION_CODIGO):
  * - 'local' (por defecto): en este mismo servidor, con los límites de ejecutarProceso.
@@ -228,7 +258,6 @@ class CodeExecutionService {
     language: 'python' | 'javascript' | 'c',
     options: ExecutionOptions = {}
   ): Promise<ExecutionResult> {
-    const startTime = Date.now();
     const { timeout = 10000, input = '' } = options;
 
     // Fuera del try: no debe convertirse en un resultado de ejecución con error
@@ -236,6 +265,19 @@ class CodeExecutionService {
     if (!ejecucionDisponible()) {
       throw new EjecucionNoDisponibleError();
     }
+
+    // El tiempo de espera en la cola no cuenta para el timeout ni para executionTime
+    return conTurnoDeEjecucion(() => this.ejecutarConLimites(code, language, timeout, input, options));
+  }
+
+  private async ejecutarConLimites(
+    code: string,
+    language: 'python' | 'javascript' | 'c',
+    timeout: number,
+    input: string,
+    options: ExecutionOptions
+  ): Promise<ExecutionResult> {
+    const startTime = Date.now();
 
     try {
       if (modoEjecucion() !== 'local' && ['python', 'javascript', 'c'].includes(language)) {
