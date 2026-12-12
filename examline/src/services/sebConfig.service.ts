@@ -396,8 +396,6 @@ export function buildSEBXml(
     <${settings.enableTaskManager ? "true" : "false"} />
     <key>enableEsc</key>
     <${settings.enableEsc ? "true" : "false"} />
-    <key>urlFilterEnable</key>
-    <false />
     <key>sebConfigPurpose</key>
     <integer>0</integer>
     <key>originatorVersion</key>

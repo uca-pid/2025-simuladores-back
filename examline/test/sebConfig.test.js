@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { createRequire } from "module";
 import {
   buildSEBXml,
   configKeyFromSEBXml,
@@ -7,6 +8,8 @@ import {
   sebRequestHash,
   sebSettingsDesde,
 } from "../src/services/sebConfig.service.ts";
+
+const parsePlist = createRequire(`${process.cwd()}/package.json`)("plist").parse;
 
 const plist = (originatorVersion, settingValue) => `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -117,6 +120,22 @@ describe("SEB Config Key", () => {
     );
 
     expect(configKeyFromSEBXml(xml)).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it("does not repeat keys that only differ by case, since SEB for macOS orders them differently (#84)", () => {
+    const xml = buildSEBXml(
+      {
+        examId: 1,
+        windowId: 2,
+        token: "one-time-code",
+        frontUrl: "https://examline.test/exam?windowId=2",
+        backendUrl: "https://api.examline.test",
+      },
+      sebSettingsDesde({})
+    );
+    const keys = Object.keys(parsePlist(xml)).map((key) => key.toLowerCase());
+
+    expect(new Set(keys).size).toBe(keys.length);
   });
 
   it("escapes untrusted URLs so they cannot inject plist keys", () => {
