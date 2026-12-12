@@ -3,6 +3,7 @@ import { type Request } from "express";
 import { createRequire } from "node:module";
 import crypto from "crypto";
 import { type PlistValue } from "plist";
+import { frontendOrigins } from "../middleware/httpSecurity.ts";
 
 const parsePlist: typeof import("plist").parse = createRequire(
   `${process.cwd()}/package.json`
@@ -94,6 +95,29 @@ export function isValidSEBRequestHash(url: string, configKey: string, suppliedHa
     Buffer.from(expectedHash, "hex"),
     Buffer.from(suppliedHash, "hex")
   );
+}
+
+function esUrlDelFront(url: string): boolean {
+  try {
+    return frontendOrigins().has(new URL(url).origin);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * SEB para macOS e iOS con el WebView moderno no manda X-SafeExamBrowser-ConfigKeyHash (#84).
+ * Ahí el front lee el hash con la API JS de SEB y lo manda junto con la URL de la página,
+ * que es con la que SEB lo calcula.
+ */
+export function isValidSEBRequest(req: Request, configKey: string): boolean {
+  if (isValidSEBRequestHash(sebRequestUrl(req), configKey, req.get("X-SafeExamBrowser-ConfigKeyHash"))) {
+    return true;
+  }
+
+  const pageUrl = req.get("X-SEB-Page-Url");
+  return Boolean(pageUrl && esUrlDelFront(pageUrl))
+    && isValidSEBRequestHash(pageUrl as string, configKey, req.get("X-SEB-Config-Key-Hash"));
 }
 
 function escapeXml(value: unknown): string {

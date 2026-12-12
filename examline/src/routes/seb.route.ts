@@ -6,8 +6,7 @@ import {
   getExamWindowSEBSettings,
   buildSEBXml,
   configKeyFromSEBXml,
-  isValidSEBRequestHash,
-  sebRequestUrl,
+  isValidSEBRequest,
   sebSettingsDesde,
   type SEBConfigParams,
   type ExamWindowSEBSettings
@@ -164,13 +163,9 @@ const ExamStartRoute = (prisma: PrismaClient) => {
       return res.status(403).json({ error: "El código venció o ya fue utilizado" })
     }
 
-    const configKeyHash = req.get("X-SafeExamBrowser-ConfigKeyHash")
-    if (!isValidSEBRequestHash(
-      sebRequestUrl(req),
-      exchange.configKey,
-      configKeyHash
-    )) {
+    if (!isValidSEBRequest(req, exchange.configKey)) {
       if (process.env.NODE_ENV !== "production") {
+        const configKeyHash = req.get("X-SafeExamBrowser-ConfigKeyHash") || req.get("X-SEB-Config-Key-Hash")
         console.warn(`[SEB exchange] rejected: ${configKeyHash ? "config key hash mismatch" : "config key hash header missing"}`)
       }
       return res.status(403).json({ error: "La configuración de Safe Exam Browser no es válida" })

@@ -274,7 +274,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         : null;
       if (sebError) {
         if (process.env.NODE_ENV !== "production") {
-          console.warn(`[SEB attempt start] rejected: ${sebError}; exchange=${Boolean(req.user?.sebExchangeCodeId)}; configKeyHash=${Boolean(req.get("X-SafeExamBrowser-ConfigKeyHash"))}`)
+          console.warn(`[SEB attempt start] rejected: ${sebError}; exchange=${Boolean(req.user?.sebExchangeCodeId)}; configKeyHash=${Boolean(req.get("X-SafeExamBrowser-ConfigKeyHash"))}; configKeyApiJS=${Boolean(req.get("X-SEB-Config-Key-Hash"))}`)
         }
         return res.status(403).json({ error: sebError });
       }

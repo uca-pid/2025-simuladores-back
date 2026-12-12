@@ -1,6 +1,6 @@
 import { type PrismaClient } from "@prisma/client";
 import { type Request } from "express";
-import { isValidSEBRequestHash, sebRequestUrl } from "./sebConfig.service.ts";
+import { isValidSEBRequest } from "./sebConfig.service.ts";
 
 export async function validateSEBRequest(
   prisma: PrismaClient,
@@ -27,11 +27,7 @@ export async function validateSEBRequest(
     return "La sesión de Safe Exam Browser no es válida para este examen";
   }
 
-  if (!isValidSEBRequestHash(
-    sebRequestUrl(req),
-    exchange.configKey,
-    req.get("X-SafeExamBrowser-ConfigKeyHash")
-  )) {
+  if (!isValidSEBRequest(req, exchange.configKey)) {
     return "La configuración de Safe Exam Browser no es válida";
   }
 

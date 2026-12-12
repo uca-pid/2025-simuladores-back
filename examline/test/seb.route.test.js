@@ -6,7 +6,7 @@ import {
   buildSEBXml,
   configKeyFromSEBXml,
   getExamWindowSEBSettings,
-  isValidSEBRequestHash,
+  isValidSEBRequest,
   sebSettingsDesde,
 } from "../src/services/sebConfig.service.ts";
 import {
@@ -34,8 +34,7 @@ jest.mock("../src/services/sebConfig.service.ts", () => ({
   getExamWindowSEBSettings: jest.fn(),
   buildSEBXml: jest.fn(),
   configKeyFromSEBXml: jest.fn(),
-  isValidSEBRequestHash: jest.fn(),
-  sebRequestUrl: jest.fn(() => "http://localhost/exam-start/exchange"),
+  isValidSEBRequest: jest.fn(),
   sebSettingsDesde: jest.fn(),
 }));
 
@@ -100,7 +99,7 @@ function exchangeRequest(code = exchangeCode, configKeyHash = "valid-hash") {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  isValidSEBRequestHash.mockImplementation((_url, _configKey, hash) => hash === "valid-hash");
+  isValidSEBRequest.mockImplementation((req) => req.get("X-SafeExamBrowser-ConfigKeyHash") === "valid-hash");
   getExamWindowSEBSettings.mockResolvedValue({ quitUrl: "https://exam.example.org/quit" });
   buildSEBXml.mockReturnValue("<plist />");
   configKeyFromSEBXml.mockReturnValue("seb-config-key");

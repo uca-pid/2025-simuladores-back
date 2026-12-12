@@ -3,7 +3,7 @@ import type { ErrorRequestHandler } from "express";
 
 type Environment = Record<string, string | undefined>;
 
-export function createCorsOptions(environment: Environment = process.env): CorsOptions {
+export function frontendOrigins(environment: Environment = process.env): Set<string> {
   const allowedOrigins = new Set<string>();
   const configuredOrigins = [
     environment.FRONTEND_URL,
@@ -18,6 +18,12 @@ export function createCorsOptions(environment: Environment = process.env): CorsO
     allowedOrigins.add("http://localhost:3000");
     allowedOrigins.add("http://127.0.0.1:3000");
   }
+
+  return allowedOrigins;
+}
+
+export function createCorsOptions(environment: Environment = process.env): CorsOptions {
+  const allowedOrigins = frontendOrigins(environment);
 
   return {
     exposedHeaders: ["X-Request-ID"],

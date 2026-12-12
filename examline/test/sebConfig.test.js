@@ -2,6 +2,7 @@ import crypto from "crypto";
 import {
   buildSEBXml,
   configKeyFromSEBXml,
+  isValidSEBRequest,
   isValidSEBRequestHash,
   sebRequestHash,
   sebSettingsDesde,
@@ -47,6 +48,44 @@ describe("SEB Config Key", () => {
     expect(isValidSEBRequestHash(requestUrl, configKey, requestHash)).toBe(true);
     expect(isValidSEBRequestHash(`${requestUrl}&other=1`, configKey, requestHash)).toBe(false);
     expect(isValidSEBRequestHash(requestUrl, "", requestHash)).toBe(false);
+  });
+
+  describe("isValidSEBRequest", () => {
+    const configKey = "b".repeat(64);
+    const pageUrl = "http://localhost:3000/seb/12/abc?sebExchange=1";
+    const fakeReq = (headers) => ({
+      protocol: "http",
+      originalUrl: "/exam-attempts/start",
+      get: (name) => (name.toLowerCase() === "host" ? "localhost:4000" : headers[name]),
+    });
+
+    it("accepts the hash that SEB adds to the request headers", () => {
+      const hash = sebRequestHash("http://localhost:4000/exam-attempts/start", configKey);
+
+      expect(isValidSEBRequest(fakeReq({ "X-SafeExamBrowser-ConfigKeyHash": hash }), configKey)).toBe(true);
+    });
+
+    it("accepts the hash from the SEB JS API calculated with the page URL", () => {
+      const hash = sebRequestHash(pageUrl, configKey);
+      const req = fakeReq({ "X-SEB-Config-Key-Hash": hash, "X-SEB-Page-Url": pageUrl });
+
+      expect(isValidSEBRequest(req, configKey)).toBe(true);
+    });
+
+    it("rejects a JS API hash for another page or from a page outside the front", () => {
+      const hash = sebRequestHash(pageUrl, configKey);
+      const otherPage = fakeReq({ "X-SEB-Config-Key-Hash": hash, "X-SEB-Page-Url": `${pageUrl}&x=1` });
+      const foreignUrl = "https://evil.example.org/seb";
+      const foreignPage = fakeReq({
+        "X-SEB-Config-Key-Hash": sebRequestHash(foreignUrl, configKey),
+        "X-SEB-Page-Url": foreignUrl,
+      });
+
+      expect(isValidSEBRequest(otherPage, configKey)).toBe(false);
+      expect(isValidSEBRequest(foreignPage, configKey)).toBe(false);
+      expect(isValidSEBRequest(fakeReq({ "X-SEB-Page-Url": "no es una url" }), configKey)).toBe(false);
+      expect(isValidSEBRequest(fakeReq({}), configKey)).toBe(false);
+    });
   });
 
   it("uses an app-owned quit URL and generates non-default passwords", () => {
