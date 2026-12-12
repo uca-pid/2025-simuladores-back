@@ -132,6 +132,22 @@ describe("User routes", () => {
     )).resolves.toBe(true);
   });
 
+  it("hashes the password on signup even when the email is already registered (#98)", async () => {
+    const hashSpy = jest.spyOn(bcrypt, "hash");
+    prismaMock.user.findFirst.mockResolvedValue({ id: 3 });
+
+    const response = await request(app).post("/users/signup").send({
+      nombre: "Alumno",
+      email: "alumno@example.org",
+      password: "StrongPassword1!",
+    });
+
+    expect(response.statusCode).toBe(202);
+    expect(hashSpy).toHaveBeenCalledWith("StrongPassword1!", expect.anything());
+    expect(prismaMock.user.create).not.toHaveBeenCalled();
+    hashSpy.mockRestore();
+  });
+
   it("rejects weak passwords on the server before creating an account", async () => {
     const response = await request(app).post("/users/signup").send({
       nombre: "Alumno",
@@ -163,6 +179,18 @@ describe("User routes", () => {
       where: { email: { equals: "alumno@example.org", mode: "insensitive" } },
     });
     expect(recoveryResponse.statusCode).toBe(200);
+  });
+
+  it("answers a login without a text email as a client error, not 500 (#67)", async () => {
+    const missingEmail = await request(app).post("/users/login").send({ password: "wrong-password" });
+    const objectEmail = await request(app).post("/users/login").send({
+      email: { contains: "@" },
+      password: "wrong-password",
+    });
+
+    expect(missingEmail.statusCode).toBe(401);
+    expect(objectEmail.statusCode).toBe(401);
+    expect(prismaMock.user.findFirst).not.toHaveBeenCalled();
   });
 
   it("stores only a reset-token hash and accepts the original token once", async () => {
