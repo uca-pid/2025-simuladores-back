@@ -5,6 +5,8 @@ import {
   configKeyFromSEBXml,
   isValidSEBRequest,
   isValidSEBRequestHash,
+  SEB_ALERTAS,
+  sebRequestAlertas,
   sebRequestHash,
   sebSettingsDesde,
 } from "../src/services/sebConfig.service.ts";
@@ -88,6 +90,36 @@ describe("SEB Config Key", () => {
       expect(isValidSEBRequest(foreignPage, configKey)).toBe(false);
       expect(isValidSEBRequest(fakeReq({ "X-SEB-Page-Url": "no es una url" }), configKey)).toBe(false);
       expect(isValidSEBRequest(fakeReq({}), configKey)).toBe(false);
+    });
+  });
+
+  describe("sebRequestAlertas (#83)", () => {
+    const sebWindows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 SEB/3.10.0 (x64)";
+    const sebMac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15 SEB/3.7.2";
+    const chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+    const fakeReq = (headers) => ({ get: (name) => headers[name] });
+
+    it("does not flag SEB for Windows sending both headers", () => {
+      const req = fakeReq({ "User-Agent": sebWindows, "X-SafeExamBrowser-RequestHash": "c".repeat(64) });
+
+      expect(sebRequestAlertas(req, "header")).toEqual([]);
+    });
+
+    it("does not flag SEB for macOS, which only has the JS API", () => {
+      expect(sebRequestAlertas(fakeReq({ "User-Agent": sebMac }), "apiJs")).toEqual([]);
+    });
+
+    it("flags a browser that does not identify itself as SEB", () => {
+      expect(sebRequestAlertas(fakeReq({ "User-Agent": chrome }), "apiJs")).toContain(SEB_ALERTAS.sinUserAgentSEB);
+      expect(sebRequestAlertas(fakeReq({}), "apiJs")).toContain(SEB_ALERTAS.sinUserAgentSEB);
+    });
+
+    it("flags the JS API path from Windows, where SEB sends the header", () => {
+      expect(sebRequestAlertas(fakeReq({ "User-Agent": sebWindows }), "apiJs")).toEqual([SEB_ALERTAS.apiJsDesdeWindows]);
+    });
+
+    it("flags the Config Key header without the Browser Exam Key header", () => {
+      expect(sebRequestAlertas(fakeReq({ "User-Agent": sebWindows }), "header")).toEqual([SEB_ALERTAS.sinBrowserExamKey]);
     });
   });
 

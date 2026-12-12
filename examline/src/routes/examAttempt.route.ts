@@ -111,6 +111,16 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
     return studentAttempt;
   };
 
+  // Suma al intento las señales nuevas de que podría no venir de SEB real (#83)
+  const registrarAlertasSEB = async (attemptId: number, actuales: string[], nuevas: string[]) => {
+    const faltantes = [...new Set(nuevas)].filter(alerta => !actuales.includes(alerta));
+    if (faltantes.length === 0) return;
+    await prisma.examAttempt.update({
+      where: { id: attemptId },
+      data: { sebAlertas: { push: faltantes } }
+    });
+  };
+
   const requireSEBForAttempt = async (req: Request, res: Response, next: NextFunction) => {
     const attemptId = Number(req.params.attemptId);
     if (!Number.isInteger(attemptId) || attemptId < 1) return next();
@@ -122,6 +132,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
           userId: true,
           examId: true,
           examWindowId: true,
+          sebAlertas: true,
           exam: { select: { usaSEB: true } },
           examWindow: { select: { usaSEB: true } },
         }
@@ -132,11 +143,13 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
       const enrollmentError = await validateActiveAttemptEnrollment(prisma, userId, attempt.examWindowId);
       if (enrollmentError) return res.status(enrollmentError.status).json({ error: enrollmentError.error });
 
+      const alertasSEB: string[] = [];
       const error = (attempt.examWindow ? attempt.examWindow.usaSEB : attempt.exam.usaSEB)
-        ? await validateSEBRequest(prisma, req, attempt.examId, attempt.examWindowId)
+        ? await validateSEBRequest(prisma, req, attempt.examId, attempt.examWindowId, alertasSEB)
         : null;
       if (error) return res.status(403).json({ error });
 
+      await registrarAlertasSEB(attemptId, attempt.sebAlertas, alertasSEB);
       next();
     } catch (error) {
       console.error("Error validando la sesión de Safe Exam Browser:", error);
@@ -269,8 +282,9 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         return res.status(404).json({ error: "Ventana de examen no encontrada" });
       }
 
+      const alertasSEB: string[] = [];
       const sebError = examWindow.usaSEB
-        ? await validateSEBRequest(prisma, req, parsedExamId, parsedExamWindowId)
+        ? await validateSEBRequest(prisma, req, parsedExamId, parsedExamWindowId, alertasSEB)
         : null;
       if (sebError) {
         if (process.env.NODE_ENV !== "production") {
@@ -285,6 +299,7 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         return res.status(404).json({ error: "Examen no encontrado" });
       }
 
+      await registrarAlertasSEB(attempt.id, attempt.sebAlertas ?? [], alertasSEB);
       res.json(redactStudentResultFields(attempt));
     } catch (error) {
       console.error('Error starting exam attempt:', error);
@@ -611,9 +626,10 @@ const ExamAttemptRoute = (prisma: PrismaClient) => {
         examFiles = await getExamFilesForResults(prisma, attempt.examId, userId, attempt.id);
       }
 
-      // Agregar archivos al resultado
+      // Agregar archivos al resultado. Las alertas de SEB son sólo para el profesor (#83)
+      const { sebAlertas: _sebAlertas, ...attemptDelAlumno } = attempt;
       const result = {
-        ...attempt,
+        ...attemptDelAlumno,
         testResults: Array.isArray(attempt.testResults)
           ? attempt.testResults.map((testResult) => {
               if (!testResult || typeof testResult !== "object" || Array.isArray(testResult)) {
