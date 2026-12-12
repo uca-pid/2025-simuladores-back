@@ -165,6 +165,24 @@ describe('Alumnos (ticket #56)', () => {
     expect(mockExecute).not.toHaveBeenCalled();
   });
 
+  // #81: SEB se pide según la ventana del intento del alumno, no según el examen
+  it('no pide SEB si la ventana del alumno no usa SEB aunque otra ventana del examen sí (#81)', async () => {
+    prismaMock.exam.findUnique.mockResolvedValue({ ...EXAMEN, usaSEB: true });
+    prismaMock.examWindow.findFirst.mockResolvedValueOnce({ id: 8, examId: EXAMEN.id, usaSEB: true });
+    prismaMock.examWindow.findUnique.mockResolvedValueOnce({ id: 7, examId: EXAMEN.id, usaSEB: false });
+    const res = await run({ examId: EXAMEN.id });
+    expect(res.statusCode).toBe(200);
+    expect(prismaMock.examWindow.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 7 } }));
+  });
+
+  it('pide SEB si la ventana del alumno usa SEB (#81)', async () => {
+    prismaMock.examWindow.findUnique.mockResolvedValueOnce({ id: 7, examId: EXAMEN.id, usaSEB: true });
+    const res = await run({ examId: EXAMEN.id });
+    expect(res.statusCode).toBe(403);
+    expect(res.body.error).toMatch(/Safe Exam Browser/);
+    expect(mockExecute).not.toHaveBeenCalled();
+  });
+
   it('sin examId puede ejecutar, pero sin datasets', async () => {
     const res = await run({});
     expect(res.statusCode).toBe(200);

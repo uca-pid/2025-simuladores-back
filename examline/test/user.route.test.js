@@ -204,6 +204,24 @@ describe("User routes", () => {
     )).resolves.toBe(true);
   });
 
+  it("increments tokenVersion on password reset so old sessions stop working (#94)", async () => {
+    prismaMock.user.findUnique.mockResolvedValueOnce({
+      id: 5,
+      email: "alumno@example.org",
+      resetTokenExpiry: new Date(Date.now() + 60_000),
+    });
+
+    const response = await request(app)
+      .post(`/users/reset-password/${"a".repeat(64)}`)
+      .send({ password: "NewPassword1!", email: "alumno@example.org" });
+
+    expect(response.statusCode).toBe(200);
+    expect(prismaMock.user.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 5 },
+      data: expect.objectContaining({ tokenVersion: { increment: 1 } }),
+    }));
+  });
+
   it("accepts raw passwords from the new client and upgrades legacy client-hashed credentials", async () => {
     const email = "alumno@example.org";
     const plainPassword = "LegacyPassword1!";
