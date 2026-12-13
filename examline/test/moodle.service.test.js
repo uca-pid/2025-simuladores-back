@@ -116,6 +116,42 @@ describe("Moodle URL validation", () => {
     consoleError.mockRestore();
   });
 
+  it("sends wstoken in the POST body and not in the URL (#66)", async () => {
+    const service = new MoodleService();
+    const request = new EventEmitter();
+    let sentBody;
+    let responseCallback;
+    request.end = jest.fn((body) => {
+      sentBody = body;
+      const response = new EventEmitter();
+      response.statusCode = 200;
+      response.headers = {};
+      process.nextTick(() => {
+        response.emit("data", Buffer.from(JSON.stringify({ sitename: "Moodle" })));
+        response.emit("end");
+      });
+      responseCallback(response);
+    });
+    request.destroy = jest.fn(error => request.emit("error", error));
+    const requestSpy = jest.spyOn(https, "request").mockImplementation((_url, _options, callback) => {
+      responseCallback = callback;
+      return request;
+    });
+
+    await expect(
+      service.verifyMoodleConnection({
+        moodleUrl: "https://8.8.8.8",
+        wsToken: "test-token",
+      })
+    ).resolves.toMatchObject({ success: true });
+
+    const [url, options] = requestSpy.mock.calls[0];
+    expect(options.method).toBe("POST");
+    expect(String(url)).not.toContain("test-token");
+    expect(new URL(String(url)).searchParams.has("wstoken")).toBe(false);
+    expect(new URLSearchParams(sentBody).get("wstoken")).toBe("test-token");
+  });
+
   it("times out Moodle requests and returns a generic error", async () => {
     jest.useFakeTimers();
     const service = new MoodleService();

@@ -130,6 +130,26 @@ describe("ExamAttemptRoute", () => {
       expect(res.body).toHaveProperty("id", 42);
     });
 
+    it("does not require SEB when the student's window doesn't use it even if another window of the exam does (#81)", async () => {
+      prismaMock.inscription.findUnique.mockResolvedValue({
+        examWindow: { examId: 1, activa: true, estado: "programada", sinTiempo: true },
+      });
+      prismaMock.examWindow.findUnique.mockResolvedValue({
+        id: 2,
+        examId: 1,
+        usaSEB: false,
+        exam: { usaSEB: true },
+      });
+      prismaMock.examAttempt.findFirst.mockResolvedValue({ id: 42 });
+
+      const res = await request(app)
+        .post("/exam-attempts/start")
+        .send({ examId: 1, examWindowId: 2 });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body).toHaveProperty("id", 42);
+    });
+
     it("should reject an SEB attempt status request without a valid SEB session", async () => {
       prismaMock.examAttempt.findUnique.mockResolvedValue({
         userId: 1,
@@ -779,6 +799,32 @@ describe("nota final con varias partes", () => {
     expect(prisma.examAttempt.updateMany.mock.calls[0][0].where).toMatchObject({ id: 5, partStatus: "en_curso", currentPartIndex: 0 });
   });
 
+  it("si otro pedido ya pasó a la siguiente parte, continueToNextPart no la vuelve a avanzar (#96)", async () => {
+    const { continueToNextPart } = await import("../src/services/examAttempt.service.ts");
+    const partes = [
+      { id: 10, tipo: "multiple_choice", orden: 1, preguntas: [] },
+      { id: 11, tipo: "multiple_choice", orden: 2, preguntas: [] },
+    ];
+    const prisma = {
+      examAttempt: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 5, userId: 1, examId: 1, estado: "en_progreso", partStatus: "esperando_continuar",
+          currentPartIndex: 0, partesHabilitadas: 0,
+          examWindowId: 7, examWindow: ventanaSinTiempo, exam: { partes },
+        }),
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        update: jest.fn().mockResolvedValue({ id: 5, currentPartIndex: 1, partStatus: "en_curso" }),
+      },
+      inscription: inscripcionActiva,
+    };
+
+    const result = await continueToNextPart(prisma, 5, 1);
+
+    expect(result.error).toMatchObject({ status: 409 });
+    expect(prisma.examAttempt.update).not.toHaveBeenCalled();
+    expect(prisma.examAttempt.updateMany.mock.calls[0][0].where).toMatchObject({ id: 5, partStatus: "esperando_continuar", currentPartIndex: 0 });
+  });
+
   it("advancePart en la última de 3 partes (100/0/0) deja 33,3", async () => {
     const { advancePart } = await import("../src/services/examAttempt.service.ts");
     const pregunta = { id: 30, tipo: "short_answer", opciones: ["Paris"], correcta: null, puntos: 1 };
@@ -962,6 +1008,29 @@ describe("corrección de programación por intento y parte", () => {
       where: expect.objectContaining({ attemptId: 9, partId: 21, filename: "main.py", version: "manual" }),
     }));
     expect(result.updateData.codigoProgramacion).toBe("print(2)");
+  });
+
+  it("si falta un dataset deja el intento sin puntaje automático para corregirlo a mano (#87)", async () => {
+    const { prepareProgrammingFinishData } = await import("../src/services/examAttempt.service.ts");
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    const prisma = {
+      examPart: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 21, lenguajeProgramacion: "python",
+          testCases: [{ description: "a", expectedOutput: "", puntos: 1 }],
+          datasetFiles: [{ url: "datos/viejo.csv", nombre: "viejo.csv" }],
+        }),
+      },
+      examFile: { findFirst: jest.fn().mockResolvedValue({ content: "print(2)" }) },
+    };
+
+    const result = await prepareProgrammingFinishData(prisma, { examId: 1, userId: 1, partId: 21, attemptId: 9 });
+    warn.mockRestore();
+
+    expect(result.error).toBeUndefined();
+    expect(result.updateData.codigoProgramacion).toBe("print(2)");
+    expect(result.updateData).not.toHaveProperty("puntaje");
+    expect(result.updateData).not.toHaveProperty("testResults");
   });
 });
 

@@ -9,10 +9,9 @@ import {
   startMillisecondSystem,
   generateUniqueExamWindowCode,
   generateCodigoParte,
+  finalizarIntentosDeVentanaVencida,
 } from "../services/examWindow.service.ts";
 import {
-  closeExamWindow,
-  finalizarIntentosEnCurso,
   getStudentsWaitingNextPart,
   enableNextPartForStudents,
 } from "../services/examAttempt.service.ts";
@@ -180,6 +179,15 @@ function generateSEBPassword() {
 
 const ExamWindowRoute = (prisma: PrismaClient) => {
   const router = Router();
+
+  // Intentos en curso de alumnos inscriptos (los dados de baja no se finalizan)
+  const contarIntentosEnCurso = (windowId: number) => prisma.examAttempt.count({
+    where: {
+      examWindowId: windowId,
+      estado: 'en_progreso',
+      user: { inscripciones: { some: { examWindowId: windowId, cancelledAt: null } } }
+    }
+  });
 
   router.post('/', authenticateToken, requireRole(['professor']), async (req, res) => {
   const { examId, nombre, fechaInicio, duracion, modalidad, cupoMaximo, notas, sinTiempo, usaSEB, kioskMode, modoAvanceParte } = req.body;
@@ -686,8 +694,9 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
         }
       });
 
+      // Con muchos intentos de programación la corrección tarda: sigue en segundo plano (#97)
       if (estado === 'finalizada' && existingWindow.estado !== 'finalizada') {
-        await finalizarIntentosEnCurso(prisma, windowId);
+        void finalizarIntentosDeVentanaVencida(prisma, windowId);
       }
 
       res.json(updatedWindow);
@@ -932,14 +941,21 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
         return res.status(400).json({ error: 'El examen ya está cerrado' });
       }
 
-      const { finalizados, total } = await closeExamWindow(prisma, windowId);
+      await prisma.examWindow.update({
+        where: { id: windowId },
+        data: { estado: 'finalizada' }
+      });
+      const total = await contarIntentosEnCurso(windowId);
+
+      // Con muchos intentos de programación la corrección tarda: sigue en segundo
+      // plano para no dejar colgado el pedido (#97)
+      void finalizarIntentosDeVentanaVencida(prisma, windowId);
 
       res.json({
         success: true,
         message: total > 0
-          ? `Examen cerrado. Se finalizaron ${finalizados} de ${total} intentos en curso.`
+          ? `Examen cerrado. Se están corrigiendo ${total} intento${total === 1 ? '' : 's'} que seguían en curso: aparecen en Resultados a medida que terminan.`
           : 'Examen cerrado.',
-        finalizados,
         total
       });
     } catch (error) {
@@ -1191,6 +1207,14 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
       // Sólo se publica con todos los intentos finalizados ya calificados:
       // el alumno ve la nota del profesor, no la automática.
       if (notasPublicadas) {
+        // Los que quedaron en curso al cerrar se corrigen en segundo plano (#97)
+        const enCorreccion = await contarIntentosEnCurso(windowId);
+        if (enCorreccion > 0) {
+          return res.status(409).json({
+            error: `Todavía se están corrigiendo ${enCorreccion} intento${enCorreccion === 1 ? '' : 's'}. Esperá a que terminen para publicar las notas.`
+          });
+        }
+
         const sinCalificar = await prisma.examAttempt.count({
           where: {
             examWindowId: windowId,

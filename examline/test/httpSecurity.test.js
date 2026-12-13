@@ -1,9 +1,43 @@
 import cors from "cors";
 import express from "express";
+import http from "http";
 import request from "supertest";
 import { createCorsOptions, errorHandler } from "../src/middleware/httpSecurity.ts";
 
+// src/index.ts sin base de datos: waitForDatabase queda esperando y no se
+// cargan las rutas ni se abre el puerto
+jest.mock("@prisma/client", () => ({
+  PrismaClient: jest.fn(() => ({
+    $extends: () => ({ $queryRaw: () => new Promise(() => {}), $disconnect: jest.fn() }),
+  })),
+}));
+jest.mock("@prisma/adapter-pg", () => ({ PrismaPg: jest.fn() }));
+jest.mock("pg", () => ({ Pool: jest.fn() }));
+jest.mock("../src/routes", () => jest.fn());
+jest.mock("../src/services/codeExecution.service.ts", () => ({ verificarEjecucionCodigo: jest.fn() }));
+jest.mock("../src/middleware/auth.ts", () => ({ usarBaseParaSesiones: jest.fn() }));
+
+const cargarAppPrincipal = () => {
+  const createServer = jest.spyOn(http, "createServer");
+  jest.isolateModules(() => {
+    require("../src/index.ts");
+  });
+  const app = createServer.mock.calls[0][0];
+  createServer.mockRestore();
+  return app;
+};
+
 describe("HTTP security middleware", () => {
+  it("sends helmet security headers from the main app (#67)", async () => {
+    const response = await request(cargarAppPrincipal()).get("/");
+
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["x-content-type-options"]).toBe("nosniff");
+    expect(response.headers["x-frame-options"]).toBe("SAMEORIGIN");
+    expect(response.headers["content-security-policy"]).toBeDefined();
+    expect(response.headers["x-powered-by"]).toBeUndefined();
+  });
+
   it("allows only configured frontend origins in production", async () => {
     const app = express();
     app.use(cors(createCorsOptions({

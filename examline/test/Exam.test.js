@@ -32,6 +32,12 @@ const prismaMock = {
   examHistory: {
     upsert: jest.fn(),
   },
+  examWindow: {
+    findUnique: jest.fn(),
+  },
+  examAttempt: {
+    findFirst: jest.fn(),
+  },
 };
 // createExam corre dentro de una transacción; el mock simplemente ejecuta el
 // callback pasándole el mismo prismaMock como cliente transaccional (tx).
@@ -39,9 +45,10 @@ prismaMock.$transaction = jest.fn((callback) => callback(prismaMock));
 prismaMock.$executeRaw = jest.fn();
 
 // Mock authentication middleware
+let mockAlumno = null;
 jest.mock('../src/middleware/auth', () => ({
   authenticateToken: (req, res, next) => {
-    req.user = { userId: 1, rol: 'professor', nombre: 'Test', email: 'test@test.com' };
+    req.user = mockAlumno || { userId: 1, rol: 'professor', nombre: 'Test', email: 'test@test.com' };
     next();
   },
   requireRole: (roles) => (req, res, next) => next(),
@@ -232,6 +239,40 @@ describe('ExamRoute tests', () => {
     expect(res.body.id).toBe(1);
   });
 
+  // #81: SEB se pide según la ventana del alumno, no según el examen
+  describe('GET /:examId para un alumno de un examen con una ventana con SEB y otra sin SEB (#81)', () => {
+    beforeEach(() => {
+      mockAlumno = { userId: 5, rol: 'student' };
+      prismaMock.exam.findUnique.mockResolvedValue({ id: 1, profesorId: 99, usaSEB: true, partes: [] });
+      prismaMock.inscription.findFirst.mockResolvedValue({
+        examWindow: { id: 2, examId: 1, activa: true, sinTiempo: true, estado: 'en_curso' },
+      });
+      prismaMock.examAttempt.findFirst.mockResolvedValue(null);
+    });
+
+    afterEach(() => {
+      mockAlumno = null;
+    });
+
+    it('no pide SEB al alumno de la ventana sin SEB', async () => {
+      prismaMock.examWindow.findUnique.mockResolvedValue({ id: 2, examId: 1, usaSEB: false });
+
+      const res = await request(app).get('/exams/1?windowId=2');
+
+      expect(res.statusCode).toBe(200);
+      expect(res.body.id).toBe(1);
+    });
+
+    it('pide SEB al alumno de la ventana con SEB', async () => {
+      prismaMock.examWindow.findUnique.mockResolvedValue({ id: 3, examId: 1, usaSEB: true });
+
+      const res = await request(app).get('/exams/1?windowId=3');
+
+      expect(res.statusCode).toBe(403);
+      expect(res.body.error).toMatch(/Safe Exam Browser/);
+    });
+  });
+
   // ================= POST /parts/:partId/test-solution =================
   it('POST /parts/:partId/test-solution should run tests for programming exam', async () => {
     prismaMock.examPart.findUnique.mockResolvedValue({
@@ -269,6 +310,54 @@ describe('ExamRoute tests', () => {
     expect(res.statusCode).toBe(200);
     expect(res.body.success).toBe(true);
     expect(mockRunTests).toHaveBeenCalled();
+  });
+
+  // #87: si falta un dataset no se corren los tests sin el archivo
+  it('POST /parts/:partId/test-solution responde 409 si falta un dataset (#87)', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    prismaMock.examPart.findUnique.mockResolvedValue({
+      id: 10,
+      tipo: 'programming',
+      testCases: [{ input: '', expectedOutput: '2' }],
+      lenguajeProgramacion: 'python',
+      solucionReferencia: 'print(2)',
+      datasetFiles: [{ url: 'datos/viejo.csv', nombre: 'viejo.csv' }],
+      exam: { profesorId: 1 },
+    });
+
+    const res = await request(app)
+      .post('/exams/parts/10/test-solution')
+      .send({ useReferenceSolution: true });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.error).toMatch(/viejo\.csv/);
+    expect(mockRunTests).not.toHaveBeenCalled();
+    console.warn.mockRestore();
+  });
+
+  it('POST /test-solution-preview responde 409 si no se puede descargar un dataset (#87)', async () => {
+    const entornoOriginal = process.env.CLOUDINARY_URL;
+    process.env.CLOUDINARY_URL = 'cloudinary://key:secret@micloud';
+    const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('404'));
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    const res = await request(app)
+      .post('/exams/test-solution-preview')
+      .send({
+        code: 'print(2)',
+        language: 'python',
+        testCases: [{ input: '', expectedOutput: '2' }],
+        datasetFiles: [{ url: 'https://res.cloudinary.com/micloud/raw/upload/v1700000000/datasets/123-456.csv', nombre: 'd.csv' }],
+      });
+
+    if (entornoOriginal === undefined) delete process.env.CLOUDINARY_URL;
+    else process.env.CLOUDINARY_URL = entornoOriginal;
+    fetchSpy.mockRestore();
+    consoleError.mockRestore();
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.error).toMatch(/d\.csv/);
+    expect(mockRunTests).not.toHaveBeenCalled();
   });
 
   // ================= PUT /parts/:partId/reference-solution =================

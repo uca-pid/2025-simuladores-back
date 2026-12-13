@@ -132,6 +132,39 @@ describe("User routes", () => {
     )).resolves.toBe(true);
   });
 
+  it("hashes the password on signup even when the email is already registered (#98)", async () => {
+    const hashSpy = jest.spyOn(bcrypt, "hash");
+    prismaMock.user.findFirst.mockResolvedValue({ id: 3 });
+
+    const response = await request(app).post("/users/signup").send({
+      nombre: "Alumno",
+      email: "alumno@example.org",
+      password: "StrongPassword1!",
+    });
+
+    expect(response.statusCode).toBe(202);
+    expect(hashSpy).toHaveBeenCalledWith("StrongPassword1!", expect.anything());
+    expect(prismaMock.user.create).not.toHaveBeenCalled();
+    hashSpy.mockRestore();
+  });
+
+  it("stores the email in lowercase so the unique index also stops a simultaneous signup with other casing (#98)", async () => {
+    prismaMock.user.findFirst.mockResolvedValue(null);
+    // Otro registro con el mismo email ganó la carrera entre la búsqueda y el create
+    prismaMock.user.create.mockRejectedValue(Object.assign(new Error("Unique constraint failed"), { code: "P2002" }));
+
+    const response = await request(app).post("/users/signup").send({
+      nombre: "Alumno",
+      email: "  Alumno@Example.ORG ",
+      password: "StrongPassword1!",
+    });
+
+    expect(response.statusCode).toBe(202);
+    expect(prismaMock.user.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ email: "alumno@example.org" }),
+    });
+  });
+
   it("rejects weak passwords on the server before creating an account", async () => {
     const response = await request(app).post("/users/signup").send({
       nombre: "Alumno",
@@ -163,6 +196,18 @@ describe("User routes", () => {
       where: { email: { equals: "alumno@example.org", mode: "insensitive" } },
     });
     expect(recoveryResponse.statusCode).toBe(200);
+  });
+
+  it("answers a login without a text email as a client error, not 500 (#67)", async () => {
+    const missingEmail = await request(app).post("/users/login").send({ password: "wrong-password" });
+    const objectEmail = await request(app).post("/users/login").send({
+      email: { contains: "@" },
+      password: "wrong-password",
+    });
+
+    expect(missingEmail.statusCode).toBe(401);
+    expect(objectEmail.statusCode).toBe(401);
+    expect(prismaMock.user.findFirst).not.toHaveBeenCalled();
   });
 
   it("stores only a reset-token hash and accepts the original token once", async () => {
@@ -202,6 +247,24 @@ describe("User routes", () => {
       "NewPassword1!",
       prismaMock.user.update.mock.calls[1][0].data.password
     )).resolves.toBe(true);
+  });
+
+  it("increments tokenVersion on password reset so old sessions stop working (#94)", async () => {
+    prismaMock.user.findUnique.mockResolvedValueOnce({
+      id: 5,
+      email: "alumno@example.org",
+      resetTokenExpiry: new Date(Date.now() + 60_000),
+    });
+
+    const response = await request(app)
+      .post(`/users/reset-password/${"a".repeat(64)}`)
+      .send({ password: "NewPassword1!", email: "alumno@example.org" });
+
+    expect(response.statusCode).toBe(200);
+    expect(prismaMock.user.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 5 },
+      data: expect.objectContaining({ tokenVersion: { increment: 1 } }),
+    }));
   });
 
   it("accepts raw passwords from the new client and upgrades legacy client-hashed credentials", async () => {
