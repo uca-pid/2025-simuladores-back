@@ -8,6 +8,7 @@ import {
   configKeyFromSEBXml,
   isValidSEBRequest,
   sebSettingsDesde,
+  examenPideArchivos,
   type SEBConfigParams,
   type ExamWindowSEBSettings
 } from "../services/sebConfig.service"
@@ -19,6 +20,9 @@ const ExamStartRoute = (prisma: PrismaClient) => {
   const router = Router()
   const FRONTEND_URL1 = process.env.FRONTEND_URL || "http://localhost:3000"
   const BACKEND_URL = process.env.BACKEND_URL || `http://localhost:${process.env.PORT || 4000}`
+  // seb:// hace que SEB baje el .seb por http y sebs:// por https: con un
+  // backend https, seb:// falla si no hay redirección de http a https
+  const ESQUEMA_SEB = BACKEND_URL.startsWith('https://') ? 'sebs' : 'seb'
 
   const storeSEBConfigFile = async (id: string, plist: string) => {
     const now = new Date()
@@ -135,7 +139,7 @@ const ExamStartRoute = (prisma: PrismaClient) => {
     const backendHost = BACKEND_URL.replace(/^https?:\/\//, '')
     res.setHeader("Cache-Control", "no-store")
     res.json({
-      sebUrl: `seb://${backendHost}/exam-start/file/${fileId}.seb`,
+      sebUrl: `${ESQUEMA_SEB}://${backendHost}/exam-start/file/${fileId}.seb`,
       fileUrl: `${BACKEND_URL}/exam-start/file/${fileId}.seb`,
       filename: fileName,
     })
@@ -229,7 +233,10 @@ const ExamStartRoute = (prisma: PrismaClient) => {
     if (!Number.isInteger(examId) || examId < 1) {
       return res.status(400).json({ error: "ID de examen inválido" })
     }
-    const sebSettings = sebSettingsDesde(req.body)
+    const sebSettings = sebSettingsDesde({
+      ...req.body,
+      sebAllowUploads: req.body.sebAllowUploads === true || await examenPideArchivos(prisma, examId),
+    })
 
     // SEB puede descartar fragmentos y parámetros de la URL inicial; el token
     // de alcance corto viaja en el path y sólo se envía al back en el Authorization header.
@@ -254,7 +261,7 @@ const ExamStartRoute = (prisma: PrismaClient) => {
     const backendHost = BACKEND_URL.replace(/^https?:\/\//, '')
     res.setHeader("Cache-Control", "no-store")
     res.json({
-      sebUrl: `seb://${backendHost}/exam-start/file/${fileId}.seb`,
+      sebUrl: `${ESQUEMA_SEB}://${backendHost}/exam-start/file/${fileId}.seb`,
       fileUrl: `${BACKEND_URL}/exam-start/file/${fileId}.seb`,
       filename: fileName,
     })

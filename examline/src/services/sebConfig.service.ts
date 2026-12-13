@@ -242,6 +242,18 @@ export interface ExamWindowSEBSettings {
 }
 
 /**
+ * Con una pregunta de archivo adjunto el alumno tiene que poder subir el
+ * archivo: si SEB no lo permite, no puede responderla ni pasar de parte.
+ */
+export async function examenPideArchivos(prisma: PrismaClient, examId: number): Promise<boolean> {
+  const pregunta = await prisma.pregunta.findFirst({
+    where: { tipo: "file_upload", parte: { examId } },
+    select: { id: true },
+  });
+  return pregunta !== null;
+}
+
+/**
  * Obtiene la configuración de SEB para una ventana de examen desde la base de datos
  */
 export async function getExamWindowSEBSettings(
@@ -263,6 +275,7 @@ export async function getExamWindowSEBSettings(
   // propias de la ventana para que cada .seb tenga credenciales independientes.
   return sebSettingsDesde({
     ...examWindow.exam,
+    sebAllowUploads: examWindow.exam.sebAllowUploads || await examenPideArchivos(prisma, examWindow.examId),
     sebQuitUrl: examWindow.sebQuitUrl || examWindow.exam.sebQuitUrl,
     sebQuitPassword: examWindow.sebQuitPassword || examWindow.exam.sebQuitPassword,
     sebSettingsPassword: examWindow.sebSettingsPassword || examWindow.exam.sebSettingsPassword,
