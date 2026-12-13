@@ -1,12 +1,13 @@
 import { type PrismaClient } from "@prisma/client";
 import { type Request } from "express";
-import { isValidSEBRequestHash, sebRequestUrl } from "./sebConfig.service.ts";
+import { sebRequestAlertas, sebRequestVia } from "./sebConfig.service.ts";
 
 export async function validateSEBRequest(
   prisma: PrismaClient,
   req: Request,
   examId: number,
-  examWindowId: number | null
+  examWindowId: number | null,
+  alertas?: string[]
 ): Promise<string | null> {
   const exchangeCodeId = req.user?.sebExchangeCodeId;
   if (!exchangeCodeId || !examWindowId) {
@@ -27,14 +28,12 @@ export async function validateSEBRequest(
     return "La sesión de Safe Exam Browser no es válida para este examen";
   }
 
-  if (!isValidSEBRequestHash(
-    sebRequestUrl(req),
-    exchange.configKey,
-    req.get("X-SafeExamBrowser-ConfigKeyHash")
-  )) {
+  const via = sebRequestVia(req, exchange.configKey);
+  if (!via) {
     return "La configuración de Safe Exam Browser no es válida";
   }
 
+  alertas?.push(...sebRequestAlertas(req, via));
   return null;
 }
 

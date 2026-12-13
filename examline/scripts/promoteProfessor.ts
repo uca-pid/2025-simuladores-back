@@ -14,6 +14,7 @@ import 'dotenv/config';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
 import pg from 'pg';
+import { buscarUsuarioPorEmail } from '../src/utils/buscarUsuario.ts';
 
 const USO =
   'Uso:\n' +
@@ -56,8 +57,7 @@ async function main() {
       return;
     }
 
-    // Sin distinguir mayúsculas: hay cuentas viejas guardadas con mayúsculas
-    const user = await prisma.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' } } });
+    const user = await buscarUsuarioPorEmail(prisma, email);
     if (!user) {
       console.error(`No existe una cuenta con el email ${email}. La persona tiene que registrarse primero.`);
       process.exitCode = 1;

@@ -3,6 +3,7 @@ import { type Request } from "express";
 import { createRequire } from "node:module";
 import crypto from "crypto";
 import { type PlistValue } from "plist";
+import { frontendOrigins } from "../middleware/httpSecurity.ts";
 
 const parsePlist: typeof import("plist").parse = createRequire(
   `${process.cwd()}/package.json`
@@ -94,6 +95,60 @@ export function isValidSEBRequestHash(url: string, configKey: string, suppliedHa
     Buffer.from(expectedHash, "hex"),
     Buffer.from(suppliedHash, "hex")
   );
+}
+
+function esUrlDelFront(url: string): boolean {
+  try {
+    return frontendOrigins().has(new URL(url).origin);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * SEB para macOS e iOS con el WebView moderno no manda X-SafeExamBrowser-ConfigKeyHash (#84).
+ * Ahí el front lee el hash con la API JS de SEB y lo manda junto con la URL de la página,
+ * que es con la que SEB lo calcula.
+ * Devuelve por cuál de los dos caminos se validó, o null si no coincide ninguno.
+ */
+export function sebRequestVia(req: Request, configKey: string): SEBRequestVia | null {
+  if (isValidSEBRequestHash(sebRequestUrl(req), configKey, req.get("X-SafeExamBrowser-ConfigKeyHash"))) {
+    return "header";
+  }
+
+  const pageUrl = req.get("X-SEB-Page-Url");
+  const apiJs = Boolean(pageUrl && esUrlDelFront(pageUrl))
+    && isValidSEBRequestHash(pageUrl as string, configKey, req.get("X-SEB-Config-Key-Hash"));
+  return apiJs ? "apiJs" : null;
+}
+
+export type SEBRequestVia = "header" | "apiJs";
+
+export function isValidSEBRequest(req: Request, configKey: string): boolean {
+  return sebRequestVia(req, configKey) !== null;
+}
+
+/**
+ * El Config Key se puede calcular desde el .seb que baja el alumno, así que un pedido válido
+ * no prueba que venga de SEB (#83). Estas señales no bloquean: quedan en el intento para
+ * que el profesor lo revise.
+ */
+export const SEB_ALERTAS = {
+  sinUserAgentSEB: "El navegador no se identifica como Safe Exam Browser",
+  apiJsDesdeWindows: "Usó la API JS de SEB desde Windows, donde SEB manda el header",
+  sinBrowserExamKey: "Mandó el Config Key de SEB sin la Browser Exam Key",
+} as const;
+
+export function sebRequestAlertas(req: Request, via: SEBRequestVia): string[] {
+  const userAgent = req.get("User-Agent") || "";
+  const alertas: string[] = [];
+
+  if (!/\bSEB\//.test(userAgent)) alertas.push(SEB_ALERTAS.sinUserAgentSEB);
+  // SEB para Windows siempre manda los dos headers; en macOS e iOS no manda ninguno (#84)
+  if (via === "apiJs" && /Windows/i.test(userAgent)) alertas.push(SEB_ALERTAS.apiJsDesdeWindows);
+  if (via === "header" && !req.get("X-SafeExamBrowser-RequestHash")) alertas.push(SEB_ALERTAS.sinBrowserExamKey);
+
+  return alertas;
 }
 
 function escapeXml(value: unknown): string {
@@ -372,8 +427,6 @@ export function buildSEBXml(
     <${settings.enableTaskManager ? "true" : "false"} />
     <key>enableEsc</key>
     <${settings.enableEsc ? "true" : "false"} />
-    <key>urlFilterEnable</key>
-    <false />
     <key>sebConfigPurpose</key>
     <integer>0</integer>
     <key>originatorVersion</key>

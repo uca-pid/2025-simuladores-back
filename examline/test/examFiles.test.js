@@ -322,6 +322,22 @@ describe("ExamFilesRoute", () => {
       });
     });
 
+    it("bloquea el archivo antes de buscarlo y crearlo para no duplicarlo (#98)", async () => {
+      alumnoRindiendo();
+      prismaMock.examFile.findFirst.mockResolvedValue(null);
+      prismaMock.examFile.create.mockResolvedValue({ id: 1, filename: "main.py" });
+
+      await request(app).post("/exam-files/1/files").send({ filename: "main.py", content: "x" });
+
+      expect(prismaMock.$executeRaw).toHaveBeenCalledTimes(1);
+      const [sql, clave] = prismaMock.$executeRaw.mock.calls[0];
+      expect(sql.join("?")).toContain("pg_advisory_xact_lock");
+      expect(JSON.parse(clave)).toMatchObject({ attemptId: 99, partId: 101, filename: "main.py", version: "manual" });
+      const orden = prismaMock.$executeRaw.mock.invocationCallOrder[0];
+      expect(orden).toBeLessThan(prismaMock.examFile.findFirst.mock.invocationCallOrder.at(-1));
+      expect(orden).toBeLessThan(prismaMock.examFile.create.mock.invocationCallOrder[0]);
+    });
+
     it("el máximo de archivos se cuenta por intento y parte", async () => {
       alumnoRindiendo();
       prismaMock.examFile.findFirst.mockResolvedValue(null);

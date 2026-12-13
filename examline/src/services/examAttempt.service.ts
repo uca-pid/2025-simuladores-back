@@ -1082,19 +1082,6 @@ async function forceFinishAttempt(prisma: PrismaClient, attemptId: number) {
 }
 
 /**
- * Cierra una ventana para todos: la marca como finalizada (nadie más puede
- * iniciar ni avanzar) y finaliza los intentos que seguían en curso.
- */
-export async function closeExamWindow(prisma: PrismaClient, windowId: number) {
-  await prisma.examWindow.update({
-    where: { id: windowId },
-    data: { estado: 'finalizada' }
-  });
-
-  return finalizarIntentosEnCurso(prisma, windowId);
-}
-
-/**
  * Finaliza y corrige los intentos que siguen en curso en una ventana ya
  * finalizada (cierre manual del profesor o vencimiento del horario). Es
  * idempotente: un intento ya finalizado no se vuelve a tocar.

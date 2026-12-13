@@ -1,11 +1,17 @@
 import crypto from "crypto";
+import { createRequire } from "module";
 import {
   buildSEBXml,
   configKeyFromSEBXml,
+  isValidSEBRequest,
   isValidSEBRequestHash,
+  SEB_ALERTAS,
+  sebRequestAlertas,
   sebRequestHash,
   sebSettingsDesde,
 } from "../src/services/sebConfig.service.ts";
+
+const parsePlist = createRequire(`${process.cwd()}/package.json`)("plist").parse;
 
 const plist = (originatorVersion, settingValue) => `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -49,6 +55,74 @@ describe("SEB Config Key", () => {
     expect(isValidSEBRequestHash(requestUrl, "", requestHash)).toBe(false);
   });
 
+  describe("isValidSEBRequest", () => {
+    const configKey = "b".repeat(64);
+    const pageUrl = "http://localhost:3000/seb/12/abc?sebExchange=1";
+    const fakeReq = (headers) => ({
+      protocol: "http",
+      originalUrl: "/exam-attempts/start",
+      get: (name) => (name.toLowerCase() === "host" ? "localhost:4000" : headers[name]),
+    });
+
+    it("accepts the hash that SEB adds to the request headers", () => {
+      const hash = sebRequestHash("http://localhost:4000/exam-attempts/start", configKey);
+
+      expect(isValidSEBRequest(fakeReq({ "X-SafeExamBrowser-ConfigKeyHash": hash }), configKey)).toBe(true);
+    });
+
+    it("accepts the hash from the SEB JS API calculated with the page URL", () => {
+      const hash = sebRequestHash(pageUrl, configKey);
+      const req = fakeReq({ "X-SEB-Config-Key-Hash": hash, "X-SEB-Page-Url": pageUrl });
+
+      expect(isValidSEBRequest(req, configKey)).toBe(true);
+    });
+
+    it("rejects a JS API hash for another page or from a page outside the front", () => {
+      const hash = sebRequestHash(pageUrl, configKey);
+      const otherPage = fakeReq({ "X-SEB-Config-Key-Hash": hash, "X-SEB-Page-Url": `${pageUrl}&x=1` });
+      const foreignUrl = "https://evil.example.org/seb";
+      const foreignPage = fakeReq({
+        "X-SEB-Config-Key-Hash": sebRequestHash(foreignUrl, configKey),
+        "X-SEB-Page-Url": foreignUrl,
+      });
+
+      expect(isValidSEBRequest(otherPage, configKey)).toBe(false);
+      expect(isValidSEBRequest(foreignPage, configKey)).toBe(false);
+      expect(isValidSEBRequest(fakeReq({ "X-SEB-Page-Url": "no es una url" }), configKey)).toBe(false);
+      expect(isValidSEBRequest(fakeReq({}), configKey)).toBe(false);
+    });
+  });
+
+  describe("sebRequestAlertas (#83)", () => {
+    const sebWindows = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36 SEB/3.10.0 (x64)";
+    const sebMac = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Safari/605.1.15 SEB/3.7.2";
+    const chrome = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+    const fakeReq = (headers) => ({ get: (name) => headers[name] });
+
+    it("does not flag SEB for Windows sending both headers", () => {
+      const req = fakeReq({ "User-Agent": sebWindows, "X-SafeExamBrowser-RequestHash": "c".repeat(64) });
+
+      expect(sebRequestAlertas(req, "header")).toEqual([]);
+    });
+
+    it("does not flag SEB for macOS, which only has the JS API", () => {
+      expect(sebRequestAlertas(fakeReq({ "User-Agent": sebMac }), "apiJs")).toEqual([]);
+    });
+
+    it("flags a browser that does not identify itself as SEB", () => {
+      expect(sebRequestAlertas(fakeReq({ "User-Agent": chrome }), "apiJs")).toContain(SEB_ALERTAS.sinUserAgentSEB);
+      expect(sebRequestAlertas(fakeReq({}), "apiJs")).toContain(SEB_ALERTAS.sinUserAgentSEB);
+    });
+
+    it("flags the JS API path from Windows, where SEB sends the header", () => {
+      expect(sebRequestAlertas(fakeReq({ "User-Agent": sebWindows }), "apiJs")).toEqual([SEB_ALERTAS.apiJsDesdeWindows]);
+    });
+
+    it("flags the Config Key header without the Browser Exam Key header", () => {
+      expect(sebRequestAlertas(fakeReq({ "User-Agent": sebWindows }), "header")).toEqual([SEB_ALERTAS.sinBrowserExamKey]);
+    });
+  });
+
   it("uses an app-owned quit URL and generates non-default passwords", () => {
     const settings = sebSettingsDesde({});
 
@@ -78,6 +152,22 @@ describe("SEB Config Key", () => {
     );
 
     expect(configKeyFromSEBXml(xml)).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it("does not repeat keys that only differ by case, since SEB for macOS orders them differently (#84)", () => {
+    const xml = buildSEBXml(
+      {
+        examId: 1,
+        windowId: 2,
+        token: "one-time-code",
+        frontUrl: "https://examline.test/exam?windowId=2",
+        backendUrl: "https://api.examline.test",
+      },
+      sebSettingsDesde({})
+    );
+    const keys = Object.keys(parsePlist(xml)).map((key) => key.toLowerCase());
+
+    expect(new Set(keys).size).toBe(keys.length);
   });
 
   it("escapes untrusted URLs so they cannot inject plist keys", () => {

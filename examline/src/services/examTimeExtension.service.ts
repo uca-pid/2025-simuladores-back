@@ -72,7 +72,7 @@ export async function getTiempoDeVentana(prisma: PrismaClient, examWindowId: num
 
   const intentos = await prisma.examAttempt.findMany({
     where: { examWindowId, estado: 'en_progreso' },
-    select: { id: true, lastActivityAt: true, user: { select: { id: true, nombre: true, email: true } } },
+    select: { id: true, lastActivityAt: true, sebAlertas: true, user: { select: { id: true, nombre: true, email: true } } },
     orderBy: { user: { nombre: 'asc' } }
   });
 
@@ -89,6 +89,7 @@ export async function getTiempoDeVentana(prisma: PrismaClient, examWindowId: num
         alumno: intento.user,
         enLinea: isAttemptOnline(intento.lastActivityAt),
         ultimaActividad: intento.lastActivityAt,
+        alertasSEB: intento.sebAlertas,
         minutosIndividuales: minutosExtra - minutosGlobales,
         fin: tieneTiempo ? finConExtension(window, minutosExtra) : null
       };
