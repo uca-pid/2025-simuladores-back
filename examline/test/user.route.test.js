@@ -148,6 +148,23 @@ describe("User routes", () => {
     hashSpy.mockRestore();
   });
 
+  it("stores the email in lowercase so the unique index also stops a simultaneous signup with other casing (#98)", async () => {
+    prismaMock.user.findFirst.mockResolvedValue(null);
+    // Otro registro con el mismo email ganó la carrera entre la búsqueda y el create
+    prismaMock.user.create.mockRejectedValue(Object.assign(new Error("Unique constraint failed"), { code: "P2002" }));
+
+    const response = await request(app).post("/users/signup").send({
+      nombre: "Alumno",
+      email: "  Alumno@Example.ORG ",
+      password: "StrongPassword1!",
+    });
+
+    expect(response.statusCode).toBe(202);
+    expect(prismaMock.user.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ email: "alumno@example.org" }),
+    });
+  });
+
   it("rejects weak passwords on the server before creating an account", async () => {
     const response = await request(app).post("/users/signup").send({
       nombre: "Alumno",
