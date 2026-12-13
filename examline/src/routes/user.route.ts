@@ -372,15 +372,31 @@ router.post('/login', loginRateLimit, async (req, res) => {
       }
 
       dataToUpdate.password = await hashearPassword(password);
+      // Como en el reset (#94): cambiar la contraseña cierra las demás sesiones
+      dataToUpdate.tokenVersion = { increment: 1 };
     }
 
-    const updatedUser = await prisma.user.update({
+    const { tokenVersion, ...updatedUser } = await prisma.user.update({
       where: { id: targetUserId },
       data: dataToUpdate,
-      select: { id: true, nombre: true, email: true, rol: true },
+      select: { id: true, nombre: true, email: true, rol: true, tokenVersion: true },
     });
 
-    res.json(updatedUser);
+    if (!dataToUpdate.password) {
+      return res.json(updatedUser);
+    }
+
+    // Token nuevo para quien cambió la contraseña, así no se desloguea.
+    // Conserva el inicio de la sesión: no extiende el límite de 12 h.
+    const token = generateToken({
+      userId: updatedUser.id,
+      email: updatedUser.email,
+      nombre: updatedUser.nombre,
+      rol: updatedUser.rol,
+      tokenVersion,
+      sesionDesde: req.user!.sesionDesde ?? (req.user as { iat?: number }).iat ?? Math.floor(Date.now() / 1000),
+    });
+    res.json({ ...updatedUser, token });
   } catch (error) {
     console.error('Error al actualizar usuario:', error);
     res.status(500).json({ error: 'Error actualizando usuario' });
@@ -430,7 +446,14 @@ router.delete('/:id', authenticateToken, async (req, res) => {
         const submittedAttempts = await tx.examAttempt.count({
           where: { examId: { in: examIds } },
         });
-        if (submittedAttempts > 0) return { status: 409 as const };
+        if (submittedAttempts > 0) return { status: 409 as const, error: "No se puede eliminar un profesor con intentos de examen registrados." };
+      }
+
+      // Los intentos del alumno son el registro del examen para el profesor
+      // (respuestas, notas, alertas de SEB): no se borran con la cuenta
+      const intentosPropios = await tx.examAttempt.count({ where: { userId } });
+      if (intentosPropios > 0) {
+        return { status: 409 as const, error: "No se puede eliminar una cuenta con exámenes rendidos: los intentos y las notas tienen que quedar registrados." };
       }
 
       if (examIds.length > 0) {
@@ -470,9 +493,7 @@ router.delete('/:id', authenticateToken, async (req, res) => {
       return res.status(404).json({ error: "Usuario no encontrado." });
     }
     if (outcome.status === 409) {
-      return res.status(409).json({
-        error: "No se puede eliminar un profesor con intentos de examen registrados.",
-      });
+      return res.status(409).json({ error: outcome.error });
     }
 
     res.json({

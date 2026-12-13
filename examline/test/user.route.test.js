@@ -293,6 +293,34 @@ describe("User routes", () => {
     )).resolves.toBe(true);
   });
 
+  it("changing the password from the profile closes other sessions and returns a new token for this one", async () => {
+    mockAuthenticatedUser = { userId: 5, rol: "student", sesionDesde: 1700000000 };
+    prismaMock.user.findUnique.mockResolvedValue({
+      id: 5,
+      email: "alumno@example.org",
+      nombre: "Alumno",
+      rol: "student",
+      password: await bcrypt.hash("OldPassword1!", 10),
+    });
+    prismaMock.user.update.mockResolvedValue({
+      id: 5, nombre: "Alumno", email: "alumno@example.org", rol: "student", tokenVersion: 3,
+    });
+    const { generateToken } = jest.requireMock("../src/utils/jwt.ts");
+
+    const response = await request(app).put("/users/5").send({
+      password: "NewPassword1!",
+      currentPassword: "OldPassword1!",
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(prismaMock.user.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ tokenVersion: { increment: 1 } }),
+    }));
+    expect(generateToken).toHaveBeenCalledWith(expect.objectContaining({ userId: 5, tokenVersion: 3, sesionDesde: 1700000000 }));
+    expect(response.body.token).toBe("test-session-token");
+    expect(response.body).not.toHaveProperty("tokenVersion");
+  });
+
   it("blocks account deletion when a professor's exams contain student attempts", async () => {
     const tx = {
       user: {
@@ -315,6 +343,25 @@ describe("User routes", () => {
     expect(tx.user.delete).not.toHaveBeenCalled();
   });
 
+  it("blocks deleting a student account that already took exams, so attempts and grades stay on record", async () => {
+    const tx = {
+      user: {
+        findUnique: jest.fn().mockResolvedValue({ id: 1, nombre: "Alumno", rol: "student", exams: [] }),
+        delete: jest.fn(),
+      },
+      examAttempt: { count: jest.fn().mockResolvedValue(2), deleteMany: jest.fn() },
+    };
+    prismaMock.$transaction.mockImplementation(callback => callback(tx));
+
+    const response = await request(app).delete("/users/1");
+
+    expect(response.statusCode).toBe(409);
+    expect(response.body.error).toMatch(/exámenes rendidos/);
+    expect(tx.examAttempt.count).toHaveBeenCalledWith({ where: { userId: 1 } });
+    expect(tx.examAttempt.deleteMany).not.toHaveBeenCalled();
+    expect(tx.user.delete).not.toHaveBeenCalled();
+  });
+
   it("performs permitted account cleanup inside one Prisma transaction", async () => {
     const tx = {
       user: {
@@ -327,7 +374,7 @@ describe("User routes", () => {
         delete: jest.fn(),
       },
       examFile: { deleteMany: jest.fn() },
-      examAttempt: { deleteMany: jest.fn() },
+      examAttempt: { count: jest.fn().mockResolvedValue(0), deleteMany: jest.fn() },
       examHistory: { deleteMany: jest.fn() },
       inscription: { deleteMany: jest.fn() },
       questionBank: { deleteMany: jest.fn() },
