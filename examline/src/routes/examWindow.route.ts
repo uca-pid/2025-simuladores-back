@@ -1204,6 +1204,22 @@ router.get('/disponibles', authenticateToken, requireRole(['student']), async (r
         return res.status(400).json({ error: "Solo se pueden publicar las notas cuando la ventana está finalizada" });
       }
 
+      // Las preguntas son las mismas en todas las ventanas del examen: publicar
+      // mostraría las respuestas corregidas a quien todavía tiene que rendir en
+      // otro turno, esté rindiendo ahora o más tarde
+      if (notasPublicadas) {
+        const otraSinTerminar = await prisma.examWindow.findFirst({
+          where: { examId: examWindow.examId, id: { not: windowId }, estado: { in: ['programada', 'en_curso'] } },
+          select: { nombre: true, estado: true }
+        });
+        if (otraSinTerminar) {
+          const situacion = otraSinTerminar.estado === 'en_curso' ? 'sigue en curso' : 'todavía no se rindió';
+          return res.status(409).json({
+            error: `La ventana "${otraSinTerminar.nombre}" de este examen ${situacion}. Publicá las notas cuando termine.`
+          });
+        }
+      }
+
       // Sólo se publica con todos los intentos finalizados ya calificados:
       // el alumno ve la nota del profesor, no la automática.
       if (notasPublicadas) {
