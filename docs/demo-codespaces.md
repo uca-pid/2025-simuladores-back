@@ -49,8 +49,8 @@ La primera vez tarda varios minutos: instala las dependencias, arma las
 imágenes del sandbox y levanta el back.
 
 Si ya tenías un Codespace creado antes de que existiera el `.devcontainer`:
-abrilo, corré `git pull` en la terminal y después F1 → **Codespaces: Rebuild
-Container**.
+abrilo, corré `git pull` en la terminal y después Ctrl+Shift+P → **Codespaces:
+Rebuild Container** → **Rebuild** (no Full Rebuild).
 
 ### 3. Hacer público el puerto
 
@@ -73,13 +73,17 @@ en local con su propia `REACT_APP_BACKEND_URL`.
 ## Cada vez que se usa
 
 1. **Prender:** abrir `https://github.com/codespaces/<nombre-del-codespace>`
-   (conviene guardarlo como favorito) y esperar 1 o 2 minutos.
+   (conviene guardarlo como favorito; si aparece **Restart codespace**, tocarlo)
+   y esperar 1 o 2 minutos. Al abrirse el editor aparece sola una terminal que
+   termina en `Server ready at: http://localhost:4000`: no cerrarla, porque
+   cerrarla apaga el back. El back sólo arranca con el editor abierto.
 2. **Puerto:** fijarse en **Puertos** que el 4000 esté en **Pública**; si no,
    ponerlo.
 3. **Probar** en el front: login, ejecutar código, un examen con SEB.
-4. **Apagar:** barra azul de abajo a la izquierda → **Stop Current Codespace**
-   (no Delete: borra todo y hay que volver a instalar). Si te olvidás, se frena
-   solo a las 4 horas sin uso.
+4. **Apagar:** puerto 4000 en **Privada** y después Ctrl+Shift+P →
+   **Codespaces: Stop Current Codespace** (no Delete: borra todo y hay que
+   volver a instalar). En github.com/codespaces no tiene que decir **Active**.
+   Si te olvidás, se frena solo a las 4 horas sin uso.
 
 La primera vez que se abre la dirección del back en un navegador, GitHub muestra
 un aviso de puerto de desarrollo: se acepta con **Continue**. En SEB puede
@@ -91,6 +95,7 @@ dirección del back de Render (sin ejecución de código).
 
 ## Si algo no anda
 
+- Si no aparece la terminal del back, o se cerró, levantarlo a mano (abajo).
 - Log del back: `tail -f /tmp/examline-back.log`. Tiene que decir
   `Ejecución de código de alumnos: docker` y `Server ready at: http://localhost:4000`.
 - Si dice que faltan secretos, cargalos y frená y volvé a prender el Codespace.
