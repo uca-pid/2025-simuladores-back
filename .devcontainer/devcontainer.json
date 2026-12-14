@@ -1,6 +1,9 @@
 {
   "name": "Examline back",
-  "image": "mcr.microsoft.com/devcontainers/universal:2",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:22",
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
+  },
   "postCreateCommand": "cd examline && npm ci && npx prisma generate",
   "postStartCommand": "bash .devcontainer/arrancar-back.sh",
   "forwardPorts": [4000],

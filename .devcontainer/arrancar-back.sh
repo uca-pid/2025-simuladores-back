@@ -20,7 +20,7 @@ if [ -n "$faltan" ]; then
   exit 0
 fi
 
-if pgrep -f "tsx src/index.ts" >/dev/null; then
+if (exec 3<>/dev/tcp/127.0.0.1/4000) 2>/dev/null; then
   echo "El back ya está corriendo."
   exit 0
 fi
