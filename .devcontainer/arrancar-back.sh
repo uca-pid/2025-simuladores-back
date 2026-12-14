@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Levanta el back al prender el Codespace, para demos con el front de Render.
+# Levanta el back al abrir el Codespace, para demos con el front de Render.
+# Corre en primer plano: Codespaces mata lo que queda en segundo plano cuando
+# termina el comando de arranque.
 # Sólo arranca si el secreto EXAMLINE_AUTOSTART vale "si": así un Codespace de
 # desarrollo no levanta solo un back de producción contra la base.
 set -u
@@ -48,6 +50,5 @@ export BACKEND_URL="https://${CODESPACE_NAME}-4000.${GITHUB_CODESPACES_PORT_FORW
 export FRONTEND_URL="${FRONTEND_URL:-https://examlinetf.onrender.com}"
 export EJECUCION_CODIGO=docker TRUST_PROXY=1 NODE_ENV=production
 
-# setsid + nohup: si no, el proceso muere cuando termina el postStartCommand
-setsid nohup npm start >>"$LOG" 2>&1 </dev/null &
-echo "Back arrancando. Para ver el log: tail -f $LOG"
+echo "Back arrancando. Dejá esta terminal abierta; el log queda en $LOG"
+npm start 2>&1 | tee -a "$LOG"

@@ -10,8 +10,8 @@ de 2 núcleos son unas 90 horas. Si la cuenta no tiene medio de pago, al llegar
 al límite GitHub frena el Codespace y no cobra.
 
 El repo trae un `.devcontainer`: al crear el Codespace se instalan las
-dependencias, y cada vez que se prende se arma el sandbox (si falta) y se
-levanta el back solo.
+dependencias, y cada vez que se abre se arma el sandbox (si falta) y se
+levanta el back solo, en una terminal propia del editor.
 
 ## Una sola vez
 
@@ -94,7 +94,8 @@ dirección del back de Render (sin ejecución de código).
 - Log del back: `tail -f /tmp/examline-back.log`. Tiene que decir
   `Ejecución de código de alumnos: docker` y `Server ready at: http://localhost:4000`.
 - Si dice que faltan secretos, cargalos y frená y volvé a prender el Codespace.
-- Para levantarlo a mano: `bash .devcontainer/arrancar-back.sh`.
+- Para levantarlo a mano: `bash .devcontainer/arrancar-back.sh` (queda en
+  primer plano; no cierres esa terminal).
 
 ## Cuidados
 
