@@ -94,3 +94,26 @@ describe("cola de ejecuciones (#97)", () => {
     await expect(conTurnoDeEjecucion(() => Promise.resolve("ok"))).resolves.toBe("ok");
   });
 });
+
+describe("permisos de la carpeta de ejecución", () => {
+  // En Windows no hay permisos POSIX: chmod no cambia nada que se pueda comparar
+  const enPosix = process.platform === "win32" ? it.skip : it;
+
+  enPosix("deja la carpeta y los archivos legibles para el usuario del contenedor aunque el umask sea restrictivo", async () => {
+    const { stat, rm } = await import("fs/promises");
+    const service = new CodeExecutionService();
+    const umaskOriginal = process.umask(0o077);
+    let dir;
+    try {
+      const creado = await service.createExecutionDir("print('ok')", ".py", [{ name: "datos.csv", content: "a,b" }]);
+      dir = creado.dir;
+
+      expect((await stat(dir)).mode & 0o777).toBe(0o755);
+      expect((await stat(creado.codeFile)).mode & 0o777).toBe(0o644);
+      expect((await stat(`${dir}/datos.csv`)).mode & 0o777).toBe(0o644);
+    } finally {
+      process.umask(umaskOriginal);
+      if (dir) await rm(dir, { recursive: true, force: true });
+    }
+  });
+});

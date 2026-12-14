@@ -9,6 +9,10 @@ en el pack de estudiante) hay 180 horas-núcleo y 20 GB por mes: con la máquina
 de 2 núcleos son unas 90 horas. Si la cuenta no tiene medio de pago, al llegar
 al límite GitHub frena el Codespace y no cobra.
 
+El repo trae un `.devcontainer`: al crear el Codespace se instalan las
+dependencias, y cada vez que se prende se arma el sandbox (si falta) y se
+levanta el back solo.
+
 ## Una sola vez
 
 ### 1. Configurar Codespaces
@@ -21,81 +25,39 @@ En github.com/settings/codespaces:
   en Render (Environment), no los del `.env` local:
   - `DATABASE_URL`
   - `JWT_SECRET`
-  - `JWT_EXPIRES_IN` (por ejemplo `2h`)
   - `SHUFFLE_SECRET`
   - `CLOUDINARY_URL`
   - `MOODLE_TOKEN_ENCRYPTION_KEY`
-  - Opcionales, para los mails: `RESEND_API_KEY`, `RESEND_FROM_EMAIL`
+  - `EXAMLINE_AUTOSTART` = `si` (sin esto el back no arranca solo)
+  - Opcionales: `JWT_EXPIRES_IN` (si no está se usa `2h`), `FRONTEND_URL`
+    (si no está se usa `https://examlinetf.onrender.com`), y para los mails
+    `RESEND_API_KEY` y `RESEND_FROM_EMAIL`.
 
 El nombre del secreto va solo, sin espacios ni comillas. Los valores no se
 pasan por chat: pedíselos a quien administre Render.
+
+`EXAMLINE_AUTOSTART` existe para que un Codespace de desarrollo no levante solo
+un back de producción contra la base: sólo arranca en los Codespaces de quien
+lo cargó.
 
 ### 2. Crear el Codespace
 
 En el repo del back → **Code** → **Codespaces** → **Create codespace on thiago**
 (o la rama que corresponda). La máquina de 2 núcleos alcanza.
 
-### 3. Instalar y armar el sandbox
+La primera vez tarda varios minutos: instala las dependencias, arma las
+imágenes del sandbox y levanta el back.
 
-En la terminal del Codespace:
+Si ya tenías un Codespace creado antes de que existiera el `.devcontainer`:
+abrilo, corré `git pull` en la terminal y después F1 → **Codespaces: Rebuild
+Container**.
 
-```bash
-env | grep -oE '^(DATABASE_URL|JWT_SECRET|JWT_EXPIRES_IN|SHUFFLE_SECRET|CLOUDINARY_URL|MOODLE_TOKEN_ENCRYPTION_KEY)='
-```
-
-Tienen que aparecer todos. Si falta alguno, frená el Codespace y volvé a
-abrirlo para que tome los secretos.
-
-```bash
-cd examline && npm ci && npx prisma generate
-cd sandbox && RUNTIME=docker bash ./build.sh && cd ..
-sudo apt-get update -qq && sudo apt-get install -y -qq acl
-```
-
-`build.sh` se corre con `bash` porque en el repo no tiene permiso de ejecución.
-El smoke test del final tiene que decir `sandbox python OK`, `sandbox node OK`
-y `sandbox c OK`.
-
-## Cada vez que se usa
-
-### 1. Levantar el back
-
-Desde `/workspaces/2025-simuladores-back/examline`, cambiando la dirección del
-front si no es la de siempre:
-
-```bash
-BACKEND_URL="https://${CODESPACE_NAME}-4000.${GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN}" FRONTEND_URL="https://examlinetf.onrender.com" EJECUCION_CODIGO=docker TRUST_PROXY=1 NODE_ENV=production npm start
-```
-
-Tiene que decir `Ejecución de código de alumnos: docker` y
-`Server ready at: http://localhost:4000`. Esa terminal queda ocupada: no la
-cierres.
-
-### 2. Hacer público el puerto
+### 3. Hacer público el puerto
 
 Pestaña **Puertos** (o el ícono de antena de la barra de abajo) → fila 4000 →
 clic derecho → **Visibilidad del puerto** → **Pública**. La dirección es
 `https://<nombre-del-codespace>-4000.app.github.dev` y no cambia mientras
 exista el Codespace.
-
-La primera vez que se abre en un navegador, GitHub muestra un aviso de puerto
-de desarrollo: se acepta con **Continue**. En SEB puede aparecer al abrir el
-examen.
-
-### 3. Arreglar los permisos de la carpeta temporal
-
-El `/tmp` del Codespace tiene permisos ACL que le sacan el permiso de entrada a
-los "otros" en las carpetas nuevas. El usuario `sandbox` de los contenedores
-cuenta como "otros", así que sin esto la ejecución da
-`can't open file '/code/code.py': [Errno 13] Permission denied`.
-
-Después de la primera ejecución (que crea la carpeta), en otra terminal:
-
-```bash
-setfacl -bk /tmp/code-execution && chmod 755 /tmp/code-execution
-```
-
-Tiene que quedar `drwxr-xr-x` sin `+` al final (`ls -ld /tmp/code-execution`).
 
 ### 4. Apuntar el front al Codespace
 
@@ -108,20 +70,31 @@ El front de Render es uno solo: si otro compañero lo apunta a su Codespace, dej
 de andar con el tuyo. Para probar en paralelo, cada uno puede correr el front
 en local con su propia `REACT_APP_BACKEND_URL`.
 
-### 5. Probar
+## Cada vez que se usa
 
-- Login y lista de exámenes.
-- Ejecutar código en un examen de programación.
-- Un examen con SEB.
+1. **Prender:** abrir `https://github.com/codespaces/<nombre-del-codespace>`
+   (conviene guardarlo como favorito) y esperar 1 o 2 minutos.
+2. **Puerto:** fijarse en **Puertos** que el 4000 esté en **Pública**; si no,
+   ponerlo.
+3. **Probar** en el front: login, ejecutar código, un examen con SEB.
+4. **Apagar:** barra azul de abajo a la izquierda → **Stop Current Codespace**
+   (no Delete: borra todo y hay que volver a instalar). Si te olvidás, se frena
+   solo a las 4 horas sin uso.
 
-### 6. Al terminar
+La primera vez que se abre la dirección del back en un navegador, GitHub muestra
+un aviso de puerto de desarrollo: se acepta con **Continue**. En SEB puede
+aparecer al abrir el examen.
 
-- Puerto 4000 → **Visibilidad del puerto** → **Privado**.
-- github.com/codespaces → **...** → **Stop codespace** (no Delete: borra todo y
-  hay que volver a instalar).
-- Mientras el Codespace esté frenado, el front de Render no tiene back. Si hace
-  falta que ande, volvé `REACT_APP_BACKEND_URL` a la dirección del back de
-  Render (sin ejecución de código).
+Mientras el Codespace esté frenado, el front de Render no tiene back y el login
+da "Failed to fetch". Si hace falta que ande, volvé `REACT_APP_BACKEND_URL` a la
+dirección del back de Render (sin ejecución de código).
+
+## Si algo no anda
+
+- Log del back: `tail -f /tmp/examline-back.log`. Tiene que decir
+  `Ejecución de código de alumnos: docker` y `Server ready at: http://localhost:4000`.
+- Si dice que faltan secretos, cargalos y frená y volvé a prender el Codespace.
+- Para levantarlo a mano: `bash .devcontainer/arrancar-back.sh`.
 
 ## Cuidados
 
