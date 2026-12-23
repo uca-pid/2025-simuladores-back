@@ -3,6 +3,7 @@ import { createRequire } from "module";
 import {
   buildSEBXml,
   configKeyFromSEBXml,
+  getExamWindowSEBSettings,
   isValidSEBRequest,
   isValidSEBRequestHash,
   SEB_ALERTAS,
@@ -187,5 +188,37 @@ describe("SEB Config Key", () => {
     expect(xml.match(/<key>kioskMode<\/key>/g)).toHaveLength(1);
     expect(xml).toContain("&amp;&quot;&apos;&lt;string&gt;");
     expect(configKeyFromSEBXml(xml)).toMatch(/^[a-f0-9]{64}$/);
+  });
+});
+
+describe("getExamWindowSEBSettings", () => {
+  const prismaCon = (hayArchivos, sebAllowUploads = false) => ({
+    examWindow: {
+      findUnique: jest.fn().mockResolvedValue({
+        id: 2,
+        examId: 1,
+        sebQuitUrl: null,
+        sebQuitPassword: "clave-de-salida-larga",
+        sebSettingsPassword: null,
+        exam: { id: 1, sebAllowUploads },
+      }),
+    },
+    pregunta: { findFirst: jest.fn().mockResolvedValue(hayArchivos ? { id: 3 } : null) },
+  });
+
+  it("permite subir archivos si el examen tiene una pregunta de archivo adjunto, aunque la ventana no lo marque", async () => {
+    const prisma = prismaCon(true);
+    const settings = await getExamWindowSEBSettings(prisma, 2);
+
+    expect(prisma.pregunta.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { tipo: "file_upload", parte: { examId: 1 } },
+    }));
+    expect(settings.allowUploads).toBe(true);
+    expect(buildSEBXml({ examId: 1, windowId: 2, token: "t", frontUrl: "https://examline.test", backendUrl: "https://api.examline.test" }, settings)).toMatch(/<key>allowUploads<\/key>\s*<true \/>/);
+  });
+
+  it("sin preguntas de archivo respeta lo que eligió el profesor", async () => {
+    expect((await getExamWindowSEBSettings(prismaCon(false), 2)).allowUploads).toBe(false);
+    expect((await getExamWindowSEBSettings(prismaCon(false, true), 2)).allowUploads).toBe(true);
   });
 });

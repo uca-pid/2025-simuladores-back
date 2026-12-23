@@ -47,6 +47,7 @@ const prismaMock = {
     deleteMany: jest.fn(),
   },
   examAttempt: {
+    count: jest.fn().mockResolvedValue(0),
     deleteMany: jest.fn(),
   },
   examHistory: {

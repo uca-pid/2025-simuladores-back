@@ -5,6 +5,7 @@ import ExamStartRoute from "../src/routes/seb.route.ts";
 import {
   buildSEBXml,
   configKeyFromSEBXml,
+  examenPideArchivos,
   getExamWindowSEBSettings,
   isValidSEBRequest,
   sebSettingsDesde,
@@ -36,6 +37,7 @@ jest.mock("../src/services/sebConfig.service.ts", () => ({
   configKeyFromSEBXml: jest.fn(),
   isValidSEBRequest: jest.fn(),
   sebSettingsDesde: jest.fn(),
+  examenPideArchivos: jest.fn(),
 }));
 
 jest.mock("../src/utils/jwt.ts", () => ({
@@ -104,6 +106,7 @@ beforeEach(() => {
   buildSEBXml.mockReturnValue("<plist />");
   configKeyFromSEBXml.mockReturnValue("seb-config-key");
   sebSettingsDesde.mockReturnValue({ quitUrl: "https://exam.example.org/quit" });
+  examenPideArchivos.mockResolvedValue(false);
   generateSEBPreviewToken.mockReturnValue("short-preview-token");
   generateToken.mockReturnValue("student-session-token");
   verifySEBPreviewToken.mockReturnValue(null);
@@ -194,6 +197,37 @@ describe("SEB download and exchange error handling", () => {
 
     expect(response.statusCode).toBe(500);
     expect(response.body.error).toMatch(/configuración de SEB/);
+  });
+
+  it("la prueba en SEB permite subir archivos si el examen tiene preguntas de archivo adjunto", async () => {
+    examenPideArchivos.mockResolvedValue(true);
+
+    const response = await request(app)
+      .post("/exam-start/test-download")
+      .send({ examId: 12, sebAllowUploads: false });
+
+    expect(response.statusCode).toBe(200);
+    expect(examenPideArchivos).toHaveBeenCalledWith(prismaMock, 12);
+    expect(sebSettingsDesde).toHaveBeenCalledWith(expect.objectContaining({ sebAllowUploads: true }));
+  });
+
+  it("uses sebs:// so SEB downloads the .seb over https when the backend is https", async () => {
+    const backendUrlAnterior = process.env.BACKEND_URL;
+    process.env.BACKEND_URL = "https://examline.example.org";
+    const appHttps = express();
+    appHttps.use(express.json());
+    appHttps.use("/exam-start", ExamStartRoute(prismaMock));
+    if (backendUrlAnterior === undefined) delete process.env.BACKEND_URL;
+    else process.env.BACKEND_URL = backendUrlAnterior;
+    prismaMock.exam.findUnique.mockResolvedValue({ id: 12, tipo: "multiple_choice", partes: [] });
+    prismaMock.examWindow.findUnique.mockResolvedValue({ id: 8, examId: 12, usaSEB: true });
+    prismaMock.inscription.findUnique.mockResolvedValue({ cancelledAt: null });
+
+    const response = await request(appHttps).post("/exam-start/download/12/8");
+
+    expect(response.statusCode).toBe(200);
+    expect(response.body.sebUrl).toMatch(/^sebs:\/\/examline\.example\.org\/exam-start\/file\/.+\.seb$/);
+    expect(response.body.fileUrl).toMatch(/^https:\/\/examline\.example\.org\//);
   });
 
   it("creates a one-time exchange code and returns both SEB links", async () => {

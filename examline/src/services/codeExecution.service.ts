@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'child_process';
-import { writeFile, mkdir, rm } from 'fs/promises';
+import { writeFile, mkdir, rm, chmod } from 'fs/promises';
 import path from 'path';
 import { randomBytes } from 'crypto';
 import os from 'os';
@@ -233,6 +233,9 @@ export async function verificarEjecucionCodigo(): Promise<ModoEjecucion> {
  * - Límites de tiempo y memoria
  * - Fácil de reemplazar con llamadas a contenedores Docker
  */
+const PERMISO_CARPETA = 0o755;
+const PERMISO_ARCHIVO = 0o644;
+
 class CodeExecutionService {
   private tempDir: string;
 
@@ -245,6 +248,7 @@ class CodeExecutionService {
   private async initTempDir() {
     try {
       await mkdir(this.tempDir, { recursive: true });
+      await chmod(this.tempDir, PERMISO_CARPETA);
     } catch (error) {
       console.error('Error creando directorio temporal:', error);
     }
@@ -676,15 +680,22 @@ rl.on('close', () => {
 
     const dir = path.join(this.tempDir, `exec_${randomBytes(16).toString('hex')}`);
     await mkdir(dir, { recursive: true });
+    // El usuario sandbox del contenedor no es el dueño: necesita poder entrar y leer.
+    // Se fija a mano porque un ACL por defecto en /tmp (pasa en Codespaces) le saca la x.
+    await chmod(this.tempDir, PERMISO_CARPETA);
+    await chmod(dir, PERMISO_CARPETA);
 
     const codeFile = path.join(dir, `code${extension}`);
     await writeFile(codeFile, code, 'utf-8');
+    await chmod(codeFile, PERMISO_ARCHIVO);
 
     if (datasets && datasets.length > 0) {
       // basename: un nombre como "../../x" no puede escribir fuera del directorio de ejecución
-      await Promise.all(datasets.map(dataset =>
-        writeFile(path.join(dir, path.basename(dataset.name)), dataset.content, 'utf-8')
-      ));
+      await Promise.all(datasets.map(async dataset => {
+        const archivo = path.join(dir, path.basename(dataset.name));
+        await writeFile(archivo, dataset.content, 'utf-8');
+        await chmod(archivo, PERMISO_ARCHIVO);
+      }));
     }
 
     return { dir, codeFile };

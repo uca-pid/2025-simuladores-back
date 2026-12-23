@@ -34,15 +34,27 @@ export function finalizarIntentosDeVentanaVencida(prisma: PrismaClient, windowId
 
 /**
  * Retoma las ventanas finalizadas que todavía tienen intentos en curso, por
- * ejemplo si el proceso se cayó a mitad de la corrección (#97).
+ * ejemplo si el proceso se cayó a mitad de la corrección (#97). Los intentos de
+ * alumnos dados de baja quedan en curso a propósito (#88): no cuentan, porque si
+ * no la ventana se volvería a tomar cada minuto para siempre.
  */
 export async function retomarVentanasSinFinalizar(prisma: PrismaClient) {
-  const ventanas = await prisma.examWindow.findMany({
-    where: { estado: 'finalizada', intentos: { some: { estado: 'en_progreso' } } },
-    select: { id: true }
+  const intentos = await prisma.examAttempt.findMany({
+    where: { estado: 'en_progreso', examWindow: { is: { estado: 'finalizada' } } },
+    select: { examWindowId: true, userId: true }
   });
-  for (const ventana of ventanas) {
-    await finalizarIntentosDeVentanaVencida(prisma, ventana.id);
+  if (intentos.length === 0) return;
+
+  const inscripcionesActivas = await prisma.inscription.findMany({
+    where: {
+      cancelledAt: null,
+      OR: intentos.map(intento => ({ examWindowId: intento.examWindowId!, userId: intento.userId }))
+    },
+    select: { examWindowId: true }
+  });
+  const ventanas = new Set(inscripcionesActivas.map(inscripcion => inscripcion.examWindowId));
+  for (const windowId of ventanas) {
+    await finalizarIntentosDeVentanaVencida(prisma, windowId);
   }
 }
 

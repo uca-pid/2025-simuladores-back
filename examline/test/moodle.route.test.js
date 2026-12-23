@@ -88,4 +88,49 @@ describe("Moodle routes", () => {
       wsToken: "legacy-plaintext-token",
     });
   });
+
+  describe("POST /moodle/exam-windows/:windowId/sync-grades", () => {
+    const ventana = (extra) => ({
+      id: 3,
+      examId: 1,
+      moodleUrl: "https://moodle.example.org",
+      moodleToken: "legacy-plaintext-token",
+      moodleActivityId: 7,
+      notasPublicadas: true,
+      exam: { profesorId: 1 },
+      intentos: [],
+      ...extra,
+    });
+
+    it("no manda nada a Moodle si las notas todavía no se publicaron", async () => {
+      prismaMock.examWindow.findUnique.mockResolvedValue(ventana({ notasPublicadas: false }));
+      const envio = jest.spyOn(MoodleService.prototype, "sendBulkGrades");
+
+      const res = await request(createApp()).post("/moodle/exam-windows/3/sync-grades");
+
+      expect(res.statusCode).toBe(409);
+      expect(res.body.error).toMatch(/Publicá las notas/);
+      expect(envio).not.toHaveBeenCalled();
+    });
+
+    it("manda la nota del profesor sólo de los inscriptos que siguen en la ventana", async () => {
+      prismaMock.examWindow.findUnique.mockResolvedValue(ventana({
+        intentos: [{ puntaje: null, calificacionManual: 85, user: { email: "manual@example.org" } }],
+      }));
+      prismaMock.examWindow.update.mockResolvedValue({});
+      const envio = jest.spyOn(MoodleService.prototype, "sendBulkGrades")
+        .mockResolvedValue([{ success: true }]);
+
+      const res = await request(createApp()).post("/moodle/exam-windows/3/sync-grades");
+
+      expect(res.statusCode).toBe(200);
+      const filtro = prismaMock.examWindow.findUnique.mock.calls[1][0].include.intentos.where;
+      expect(filtro.calificacionManual).toEqual({ not: null });
+      expect(filtro).not.toHaveProperty("puntaje");
+      expect(filtro.user).toEqual({ inscripciones: { some: { examWindowId: 3, cancelledAt: null } } });
+      expect(envio.mock.calls[0][2]).toEqual([
+        { studentId: "", studentEmail: "manual@example.org", grade: 85 },
+      ]);
+    });
+  });
 });

@@ -1,8 +1,9 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { DatasetFaltanteError, loadExamDatasets } from "./exam.service.ts";
-import { isWindowOpenForAttempts } from "./examWindow.service.ts";
+import { finalizarIntentosDeVentanaVencida, isWindowOpenForAttempts } from "./examWindow.service.ts";
 import { getMinutosExtra, finConExtension } from "./examTimeExtension.service.ts";
 import { traducirRespuestaAlumno } from "../utils/ofuscacionOpciones.ts";
+import { respuestaArchivoValida } from "../utils/archivosRespuesta.ts";
 import { preguntasDelIntento } from "../utils/preguntasDelIntento.ts";
 
 /**
@@ -483,8 +484,10 @@ export function esRespuestaCorrecta(pregunta: any, respuestaEstudiante: any): bo
     if (Array.isArray(pregunta.opciones)) {
       const valorCorrecto = Number(pregunta.opciones[0]);
       const tolerancia = Number(pregunta.opciones[1]) || 0;
+      // Number('') da 0: en blanco es sin responder, no el valor 0
+      const enBlanco = typeof respuestaEstudiante !== 'number' && String(respuestaEstudiante).trim() === '';
       const valorEstudiante = Number(respuestaEstudiante);
-      if (!isNaN(valorEstudiante) && Math.abs(valorEstudiante - valorCorrecto) <= tolerancia) {
+      if (!enBlanco && !isNaN(valorEstudiante) && Math.abs(valorEstudiante - valorCorrecto) <= tolerancia) {
         return true;
       }
     }
@@ -528,9 +531,15 @@ export async function prepareMultipleChoiceFinishData(
   let respuestas = respuestasMostradas;
   if (respuestasMostradas && typeof respuestasMostradas === 'object' && parte && attempt) {
     const porId = new Map(parte.preguntas.map(p => [p.id, p]));
-    respuestas = Object.fromEntries(Object.entries(respuestasMostradas).map(([preguntaId, valor]) => {
+    respuestas = Object.fromEntries(Object.entries(respuestasMostradas).flatMap(([preguntaId, valor]) => {
       const pregunta = porId.get(parseInt(preguntaId));
-      return [preguntaId, pregunta ? traducirRespuestaAlumno(pregunta, valor, attempt.userId, attempt.examId) : valor];
+      // Archivo: sólo uno propio subido con /upload-answer-file. Otro link (por
+      // ejemplo a un documento que se sigue editando) queda como sin adjuntar.
+      if (pregunta?.tipo === 'file_upload') {
+        const archivo = respuestaArchivoValida(valor, attempt.userId);
+        return archivo ? [[preguntaId, archivo]] : [];
+      }
+      return [[preguntaId, pregunta ? traducirRespuestaAlumno(pregunta, valor, attempt.userId, attempt.examId) : valor]];
     }));
   }
 
@@ -1124,6 +1133,10 @@ function intentoVencido(
   return Date.now() > finConExtension(window, minutosExtra).getTime();
 }
 
+// Intentos que se están corrigiendo desde un request en este proceso: /status
+// se consulta cada pocos segundos y no tiene que volver a correr los tests.
+const intentosEnCorreccion = new Set<number>();
+
 /**
  * Respaldo del cierre automático: si el intento sigue en curso pero su ventana
  * ya venció, lo finaliza en el momento. Devuelve true si lo finalizó.
@@ -1135,12 +1148,25 @@ export async function finalizarSiVencido(prisma: PrismaClient, attemptId: number
   });
   if (!attempt || attempt.estado !== 'en_progreso' || !attempt.examWindow) return false;
 
+  // Ventana cerrada: los intentos los corrige el proceso en segundo plano (#97).
+  // Corregir también acá repetía los tests de cada alumno en cada consulta.
+  if (attempt.examWindow.estado === 'finalizada') {
+    void finalizarIntentosDeVentanaVencida(prisma, attempt.examWindow.id);
+    return false;
+  }
+
   const minutosExtra = attempt.examWindow.sinTiempo
     ? 0
     : await getMinutosExtra(prisma, attempt.examWindow.id, attempt.id);
   if (!intentoVencido(attempt.examWindow, minutosExtra)) return false;
+  if (intentosEnCorreccion.has(attemptId)) return false;
 
-  await forceFinishAttempt(prisma, attemptId);
+  intentosEnCorreccion.add(attemptId);
+  try {
+    await forceFinishAttempt(prisma, attemptId);
+  } finally {
+    intentosEnCorreccion.delete(attemptId);
+  }
   return true;
 }
 

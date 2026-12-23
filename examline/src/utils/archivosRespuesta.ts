@@ -15,30 +15,49 @@ export function linkArchivoRespuesta(publicId: string, tipo: "authenticated" | "
 }
 
 /**
- * La respuesta guarda el link que se generó al subir, que vence. Al mostrarla
- * se genera uno nuevo con el mismo archivo. Sólo para archivos del propio
- * alumno (el nombre empieza con su id). También acepta los links de antes de
- * #90: esos archivos se subían como "upload" aunque el link dijera "authenticated".
+ * Archivo de respuesta del alumno al que apunta un link de Cloudinary, o null
+ * si el link no es de un archivo suyo subido con /upload-answer-file (el
+ * nombre empieza con su id). También acepta los links de antes de #90: esos
+ * archivos se subían como "upload" aunque el link dijera "authenticated".
  */
-export function refrescarLinkArchivoRespuesta(valor: unknown, userId: number): unknown {
-  if (typeof valor !== "string") return valor;
+function archivoRespuestaDelAlumno(valor: unknown, userId: number): { publicId: string; tipo: "authenticated" | "upload" } | null {
+  if (typeof valor !== "string") return null;
   let url: URL;
   try {
     url = new URL(valor);
   } catch {
-    return valor;
+    return null;
   }
-  if (!url.hostname.endsWith("cloudinary.com")) return valor;
+  if (url.protocol !== "https:" || !url.hostname.endsWith(".cloudinary.com")) return null;
 
   let publicId = url.searchParams.get("public_id");
   let tipo: "authenticated" | "upload" = url.searchParams.get("type") === "upload" ? "upload" : "authenticated";
   if (!publicId) {
     const ruta = url.pathname.match(/\/raw\/(?:upload|authenticated)\/(?:s--[^/]+--\/)?(?:v\d+\/)?(.+)$/);
-    if (!ruta) return valor;
+    if (!ruta) return null;
     publicId = decodeURIComponent(ruta[1]);
     tipo = "upload";
   }
 
-  if (!publicId.startsWith(`${CARPETA_ARCHIVOS_RESPUESTA}/${userId}-`)) return valor;
-  return linkArchivoRespuesta(publicId, tipo);
+  if (!publicId.startsWith(`${CARPETA_ARCHIVOS_RESPUESTA}/${userId}-`)) return null;
+  return { publicId, tipo };
+}
+
+/**
+ * Respuesta de una pregunta file_upload tal como se guarda: el link de un
+ * archivo propio subido con /upload-answer-file, o null. Cualquier otro texto
+ * (un link a un documento externo que se puede seguir editando) no se acepta.
+ */
+export function respuestaArchivoValida(valor: unknown, userId: number): string | null {
+  return archivoRespuestaDelAlumno(valor, userId) ? valor as string : null;
+}
+
+/**
+ * La respuesta guarda el link que se generó al subir, que vence. Al mostrarla
+ * se genera uno nuevo con el mismo archivo. Sólo para archivos del propio alumno.
+ */
+export function refrescarLinkArchivoRespuesta(valor: unknown, userId: number): unknown {
+  const archivo = archivoRespuestaDelAlumno(valor, userId);
+  if (!archivo) return valor;
+  return linkArchivoRespuesta(archivo.publicId, archivo.tipo);
 }
