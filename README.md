@@ -18,6 +18,10 @@ cd examline
 npm test
 ```
 
+## Demo en GitHub Codespaces
+
+Para levantar el back en un Codespace con ejecución de código en contenedores y usarlo desde el front de Render, ver [docs/demo-codespaces.md](docs/demo-codespaces.md).
+
 ## Tokens de Moodle
 
 Los tokens nuevos se almacenan cifrados con AES-256-GCM. Configurá `MOODLE_TOKEN_ENCRYPTION_KEY` con un secreto estable; si no está definido, se deriva de `JWT_SECRET`. No rotes la clave mientras haya tokens cifrados con ella.

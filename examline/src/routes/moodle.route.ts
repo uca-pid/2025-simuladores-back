@@ -240,7 +240,9 @@ const MoodleRoute = (prisma: PrismaClient) => {
               examId: window.examId,        // ✅ VERIFICAR que sea del examen correcto
               examWindowId: windowId,       // ✅ Y que sea de esta ventana específica
               estado: 'finalizado',
-              puntaje: { not: null }
+              // Sólo la nota del profesor, la misma que ve el alumno al publicar
+              calificacionManual: { not: null },
+              user: { inscripciones: { some: { examWindowId: windowId, cancelledAt: null } } }
             },
             include: {
               user: true
@@ -255,6 +257,14 @@ const MoodleRoute = (prisma: PrismaClient) => {
 
       if (windowWithAttempts.exam.profesorId !== req.user!.userId) {
         return res.status(403).json({ error: "No autorizado" });
+      }
+
+      // La nota en Moodle queda visible para el alumno: se manda recién cuando
+      // se publicó en Examline (ventana cerrada y todo calificado, ver #86)
+      if (!windowWithAttempts.notasPublicadas) {
+        return res.status(409).json({
+          error: "Publicá las notas de la ventana antes de sincronizarlas con Moodle"
+        });
       }
 
       // Verificar configuración de Moodle
@@ -277,18 +287,11 @@ const MoodleRoute = (prisma: PrismaClient) => {
       }
 
       // Preparar calificaciones SOLO del examen correcto
-      // Usar calificacionManual si existe, sino puntaje automático
-      const grades = windowWithAttempts.intentos.map(attempt => {
-        const notaFinal = attempt.calificacionManual !== null && attempt.calificacionManual !== undefined
-          ? attempt.calificacionManual
-          : (attempt.puntaje || 0);
-        
-        return {
-          studentId: '', // Se obtendrá por email
-          studentEmail: attempt.user.email,
-          grade: notaFinal
-        };
-      });
+      const grades = windowWithAttempts.intentos.map(attempt => ({
+        studentId: '', // Se obtendrá por email
+        studentEmail: attempt.user.email,
+        grade: attempt.calificacionManual as number
+      }));
 
       if (grades.length === 0) {
         return res.status(400).json({ 
@@ -363,7 +366,8 @@ const MoodleRoute = (prisma: PrismaClient) => {
           examId: window.examId,        // ✅ Del examen correcto
           examWindowId: windowId,       // ✅ De esta ventana
           estado: 'finalizado',
-          puntaje: { not: null }
+          calificacionManual: { not: null },
+          user: { inscripciones: { some: { examWindowId: windowId, cancelledAt: null } } }
         }
       });
 

@@ -18,6 +18,7 @@ jest.mock("../src/middleware/auth.ts", () => ({
 const prismaMock = {
   examWindow: {
     findUnique: jest.fn(),
+    findFirst: jest.fn(),
     update: jest.fn(),
   },
   examAttempt: {
@@ -37,12 +38,38 @@ app.use("/exam-attempts", ExamAttemptRoute(prismaMock));
 beforeEach(() => {
   jest.clearAllMocks();
   prismaMock.examAttempt.count.mockResolvedValue(0);
+  prismaMock.examWindow.findFirst.mockResolvedValue(null);
   prismaMock.examWindow.update.mockImplementation(({ data }) => Promise.resolve({ id: 7, ...data }));
   prismaMock.inscription.findUnique.mockResolvedValue({ cancelledAt: null });
 });
 
 describe("PUT /exam-windows/:windowId/publicar-notas", () => {
-  const ventana = (estado) => ({ id: 7, estado, exam: { profesorId: 2 } });
+  const ventana = (estado) => ({ id: 7, examId: 3, estado, exam: { profesorId: 2 } });
+
+  it("no publica mientras otra ventana del mismo examen está en curso", async () => {
+    prismaMock.examWindow.findUnique.mockResolvedValue(ventana("finalizada"));
+    prismaMock.examWindow.findFirst.mockResolvedValue({ nombre: "Turno tarde", estado: "en_curso" });
+
+    const res = await request(app).put("/exam-windows/7/publicar-notas").send({ notasPublicadas: true });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.error).toMatch(/"Turno tarde" de este examen sigue en curso/);
+    expect(prismaMock.examWindow.update).not.toHaveBeenCalled();
+  });
+
+  it("no publica si queda otra ventana del mismo examen que todavía no empezó", async () => {
+    prismaMock.examWindow.findUnique.mockResolvedValue(ventana("finalizada"));
+    prismaMock.examWindow.findFirst.mockResolvedValue({ nombre: "Turno tarde", estado: "programada" });
+
+    const res = await request(app).put("/exam-windows/7/publicar-notas").send({ notasPublicadas: true });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.body.error).toMatch(/"Turno tarde" de este examen todavía no se rindió/);
+    expect(prismaMock.examWindow.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: { examId: 3, id: { not: 7 }, estado: { in: ["programada", "en_curso"] } },
+    }));
+    expect(prismaMock.examWindow.update).not.toHaveBeenCalled();
+  });
 
   it("no publica con la ventana en curso", async () => {
     prismaMock.examWindow.findUnique.mockResolvedValue(ventana("en_curso"));

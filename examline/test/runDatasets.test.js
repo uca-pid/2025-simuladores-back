@@ -183,9 +183,26 @@ describe('Alumnos (ticket #56)', () => {
     expect(mockExecute).not.toHaveBeenCalled();
   });
 
-  it('sin examId puede ejecutar, pero sin datasets', async () => {
+  it('sin examId no puede ejecutar: sólo se ejecuta mientras rinde', async () => {
     const res = await run({});
-    expect(res.statusCode).toBe(200);
-    expect(mockExecute.mock.calls[0][2].datasets).toBeUndefined();
+    expect(res.statusCode).toBe(403);
+    expect(mockExecute).not.toHaveBeenCalled();
+  });
+
+  it('no puede tener dos ejecuciones a la vez en la cola', async () => {
+    let terminar;
+    mockExecute.mockImplementationOnce(() => new Promise((resolve) => { terminar = resolve; }));
+
+    const primera = run({ examId: EXAMEN.id }).then((res) => res); // supertest arranca con then
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const segunda = await run({ examId: EXAMEN.id });
+    terminar({ output: 'ok', error: null, exitCode: 0, executionTime: 1 });
+
+    expect(segunda.statusCode).toBe(429);
+    expect((await primera).statusCode).toBe(200);
+    expect(mockExecute).toHaveBeenCalledTimes(1);
+
+    // Terminada la anterior, puede volver a ejecutar
+    expect((await run({ examId: EXAMEN.id })).statusCode).toBe(200);
   });
 });

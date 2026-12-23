@@ -1,0 +1,16 @@
+{
+  "name": "Examline back",
+  "image": "mcr.microsoft.com/devcontainers/javascript-node:22-bookworm",
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
+  },
+  "postCreateCommand": "cd examline && npm ci && npx prisma generate",
+  "postAttachCommand": "bash .devcontainer/arrancar-back.sh",
+  "forwardPorts": [4000],
+  "portsAttributes": {
+    "4000": {
+      "label": "Back Examline",
+      "onAutoForward": "silent"
+    }
+  }
+}

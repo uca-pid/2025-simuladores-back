@@ -9,6 +9,9 @@ import { parteDeProgramacionEnCurso } from '../services/attemptAccess.service.ts
 const CodeExecutionRoute = (prisma: PrismaClient) => {
   const router = Router();
   const codeExecutionService = new CodeExecutionService();
+  // Alumnos con una ejecución en curso: de a una por alumno, para que nadie
+  // ocupe varios lugares de la cola que comparten todos (#97)
+  const alumnosEjecutando = new Set<number>();
 
   // En producción con EJECUCION_CODIGO=local todas estas rutas responden 503 (ticket #44)
   router.use(requiereEjecucionDisponible);
@@ -35,6 +38,11 @@ const CodeExecutionRoute = (prisma: PrismaClient) => {
         return res.status(400).json({
           error: 'Lenguaje no soportado. Use "python", "javascript" o "c"'
         });
+      }
+
+      // Un alumno sólo ejecuta código mientras rinde una parte de programación
+      if (userRole === 'student' && (examId === undefined || examId === null || examId === '')) {
+        return res.status(403).json({ error: 'Sólo podés ejecutar código mientras rendís un examen de programación' });
       }
 
       // Datasets del examen: sólo para quien tiene derecho a verlos AHORA
@@ -75,17 +83,29 @@ const CodeExecutionRoute = (prisma: PrismaClient) => {
         }
       }
 
-      // Ejecutar código
-      const result = await codeExecutionService.executeCode(
-        code,
-        language,
-        {
-          timeout: 10000, // 10 segundos
-          maxMemory: '128m',
-          input: input || '', // Pasar el input del usuario
-          datasets,
+      if (userRole === 'student') {
+        if (alumnosEjecutando.has(userId)) {
+          return res.status(429).json({ error: 'Esperá a que termine la ejecución anterior' });
         }
-      );
+        alumnosEjecutando.add(userId);
+      }
+
+      // Ejecutar código
+      let result;
+      try {
+        result = await codeExecutionService.executeCode(
+          code,
+          language,
+          {
+            timeout: 10000, // 10 segundos
+            maxMemory: '128m',
+            input: input || '', // Pasar el input del usuario
+            datasets,
+          }
+        );
+      } finally {
+        if (userRole === 'student') alumnosEjecutando.delete(userId);
+      }
 
       return res.json({
         success: true,
